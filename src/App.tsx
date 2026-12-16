@@ -1,22 +1,26 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
   Bot,
   CheckCircle2,
   Clock,
   Coins,
-  Flame,
-  Hand,
+  Gamepad2,
+  Heart,
   History,
   Home,
   Layers,
   Lock,
+  Music,
   Pause,
   Play,
   RotateCcw,
   ShieldCheck,
   Skull,
   SlidersHorizontal,
-  Sparkles,
+  Square,
   Star,
   Target,
   Trophy,
@@ -24,18 +28,20 @@ import {
   VolumeX,
   XCircle,
 } from 'lucide-react';
+import { IngredientPicture } from './components/IngredientPicture';
 import { SandwichEngine } from './game/SandwichEngine';
 import { AdPlacement, adService } from './game/ads';
 import { BASE_CAMPAIGN_COUNT, getLevelConfig, getLevelList } from './game/levels';
 import { loadSaveData } from './game/save';
 import {
-  CustomerReactionType,
+  DifficultyTier,
   GameMode,
   GraphicsQuality,
   HudSnapshot,
   INGREDIENT_CATALOG,
   IngredientType,
   MissionSnapshot,
+  MissionTargetStatus,
   SaveData,
 } from './game/types';
 
@@ -51,6 +57,7 @@ const SHORT_INGREDIENT_NAMES: Partial<Record<IngredientType, string>> = {
   patty: 'Meat',
   sausage: 'Sausage',
   pickle: 'Pickle',
+  bread: 'Bread',
   chilli: 'Chilli',
   hotsauce: 'Hot Sauce',
   goldencheese: 'Gold Cheese',
@@ -79,6 +86,8 @@ function createInitialMission(levelNum: number): MissionSnapshot {
     targets,
     avoidRotten: true,
     rottenCollected: 0,
+    wrongCollected: 0,
+    forbiddenIngredients: cfg.forbiddenIngredients ?? [],
     reachFinishSafely: false,
     allIngredientsCollected: false,
     missionComplete: false,
@@ -90,11 +99,29 @@ const INITIAL_CFG = getLevelConfig(1);
 const INITIAL_HUD: HudSnapshot = {
   status: 'menu',
   mode: 'auto',
+  musicEnabled: true,
+  sfxEnabled: true,
+  masterVolume: 0.85,
   graphicsQuality: 'high',
   level: 1,
   levelTitle: INITIAL_CFG.title,
+  difficulty: INITIAL_CFG.difficulty,
   customerName: INITIAL_CFG.customer.name,
+  personalityTag: INITIAL_CFG.customer.personalityTag,
   customerCraving: INITIAL_CFG.customer.cravingLabel,
+  dialogue: INITIAL_CFG.dialogue ?? '',
+  introActive: false,
+  spokenWordIndex: 0,
+  speechBubbleText: null,
+  speechBubbleKey: 0,
+  mouthScreenPos: null,
+  thoughtScreenPos: null,
+  activeRequestType: null,
+  activeRequestKey: 0,
+  liveReactionText: null,
+  liveReactionMood: 'idle',
+  specialEvent: INITIAL_CFG.specialEvent ?? null,
+  timeLimitRemaining: null,
   score: 0,
   distance: 0,
   totalDistance: INITIAL_CFG.length,
@@ -104,6 +131,7 @@ const INITIAL_HUD: HudSnapshot = {
   specialCount: 0,
   obstaclesAvoided: 0,
   qualityPercent: 82,
+  happiness: 65,
   elapsedRunSec: 0,
   missionIntroRemaining: 0,
   aiActionLabel: null,
@@ -149,25 +177,83 @@ function AdBannerSlot({ placement }: { placement: AdPlacement }) {
   );
 }
 
-function reactionBadgeStyle(type: CustomerReactionType): {
-  bg: string;
-  text: string;
-  border: string;
-} {
-  switch (type) {
-    case 'craving':
-      return { bg: 'bg-fuchsia-600', text: 'text-white', border: 'border-fuchsia-200' };
-    case 'spicy':
-      return { bg: 'bg-red-500', text: 'text-white', border: 'border-red-300' };
-    case 'rotten':
-      return { bg: 'bg-lime-600', text: 'text-white', border: 'border-lime-300' };
-    case 'small':
-      return { bg: 'bg-slate-600', text: 'text-white', border: 'border-slate-300' };
-    case 'huge':
-      return { bg: 'bg-amber-500', text: 'text-slate-950', border: 'border-amber-200' };
-    default:
-      return { bg: 'bg-emerald-500', text: 'text-white', border: 'border-emerald-200' };
-  }
+function CustomerThoughtCloud({
+  targets,
+  thoughtScreenPos,
+}: {
+  targets: MissionTargetStatus[];
+  thoughtScreenPos: { xPct: number; yPct: number } | null;
+}) {
+  const rawX = thoughtScreenPos?.xPct ?? 50;
+  const rawY = thoughtScreenPos?.yPct ?? 20;
+
+  return (
+    <div
+      className="pointer-events-none absolute z-20 -translate-x-1/2 transition-[left,top] duration-100 ease-linear"
+      style={{
+        left: `clamp(132px, ${rawX}%, calc(100vw - 132px))`,
+        top: `clamp(96px, calc(${rawY}% - 56px), 25vh)`,
+      }}
+    >
+      <div className="animate-cloud-float relative flex flex-col items-center">
+        {/* Small white cartoon thought cloud bubbles showing ALL requested 3D ingredients for 2s pre-level */}
+        <div className="animate-thought-pop flex flex-wrap items-center justify-center gap-1.5 sm:gap-2">
+          {targets.map((target, idx) => (
+            <React.Fragment key={target.type}>
+              {idx > 0 && (
+                <span className="font-display text-sm font-extrabold text-white drop-shadow-[0_2px_2px_rgba(15,23,42,0.5)] sm:text-base">
+                  +
+                </span>
+              )}
+              <div
+                className="relative flex h-12 min-w-[54px] items-center justify-center rounded-[24px] border-2 border-slate-900/12 bg-white px-2.5 py-1 shadow-[0_8px_20px_rgba(15,23,42,0.2)] sm:h-14 sm:min-w-[62px] sm:px-3"
+                style={{
+                  transform:
+                    targets.length >= 3 && idx === 1
+                      ? 'translateY(-6px)'
+                      : targets.length >= 4 && idx === 2
+                        ? 'translateY(-6px)'
+                        : undefined,
+                }}
+              >
+                <span
+                  aria-hidden="true"
+                  className="absolute -top-2 left-2.5 h-4 w-4 rounded-full border-t-2 border-l-2 border-slate-900/10 bg-white"
+                />
+                <span
+                  aria-hidden="true"
+                  className="absolute -top-2.5 left-1/2 h-4 w-6 -translate-x-1/2 rounded-full border-t-2 border-slate-900/10 bg-white"
+                />
+                <span
+                  aria-hidden="true"
+                  className="absolute -top-2 right-2.5 h-4 w-4 rounded-full border-t-2 border-r-2 border-slate-900/10 bg-white"
+                />
+                <IngredientPicture
+                  type={target.type}
+                  className="relative z-10 h-9 w-9 sm:h-10 sm:w-10"
+                />
+                {target.required > 1 && (
+                  <span className="font-mono-num absolute -right-1.5 -bottom-1.5 z-20 flex h-5 min-w-[20px] items-center justify-center rounded-full border border-white bg-orange-500 px-1 text-[10px] font-extrabold text-white shadow">
+                    {target.required}
+                  </span>
+                )}
+              </div>
+            </React.Fragment>
+          ))}
+        </div>
+
+        {/* Trailing cartoon thought dots pointing toward the bald man's head */}
+        <span
+          aria-hidden="true"
+          className="mt-1.5 h-2.5 w-2.5 rounded-full border border-slate-900/12 bg-white shadow-sm"
+        />
+        <span
+          aria-hidden="true"
+          className="mt-0.5 h-1.5 w-1.5 rounded-full border border-slate-900/12 bg-white shadow-sm"
+        />
+      </div>
+    </div>
+  );
 }
 
 export default function App() {
@@ -176,21 +262,40 @@ export default function App() {
 
   const [saveData, setSaveData] = useState<SaveData>(() => loadSaveData());
   const [selectedLevel, setSelectedLevel] = useState<number>(() => loadSaveData().unlockedLevel);
-  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => loadSaveData().soundEnabled);
-  const [mode, setMode] = useState<GameMode>(() => loadSaveData().preferredMode);
+  const [gameMode, setGameMode] = useState<GameMode>(
+    () => (loadSaveData().preferredMode === 'manual' ? 'manual' : 'auto'),
+  );
+  const [musicEnabled, setMusicEnabled] = useState<boolean>(
+    () => loadSaveData().musicEnabled ?? loadSaveData().soundEnabled ?? true,
+  );
+  const [sfxEnabled, setSfxEnabled] = useState<boolean>(
+    () => loadSaveData().sfxEnabled ?? loadSaveData().soundEnabled ?? true,
+  );
+  const [masterVolume, setMasterVolume] = useState<number>(
+    () => loadSaveData().masterVolume ?? 0.85,
+  );
   const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>(
     () => loadSaveData().graphicsQuality ?? 'high',
   );
-  const [hud, setHud] = useState<HudSnapshot>(() => ({
-    ...INITIAL_HUD,
-    mode: loadSaveData().preferredMode,
-    graphicsQuality: loadSaveData().graphicsQuality ?? 'high',
-  }));
+  const [hud, setHud] = useState<HudSnapshot>(() => {
+    const initialSave = loadSaveData();
+    return {
+      ...INITIAL_HUD,
+      mode: initialSave.preferredMode === 'manual' ? 'manual' : 'auto',
+      musicEnabled: initialSave.musicEnabled ?? initialSave.soundEnabled ?? true,
+      sfxEnabled: initialSave.sfxEnabled ?? initialSave.soundEnabled ?? true,
+      masterVolume: initialSave.masterVolume ?? 0.85,
+      graphicsQuality: initialSave.graphicsQuality ?? 'high',
+    };
+  });
   const [showLevelSelect, setShowLevelSelect] = useState(false);
   const [modalTab, setModalTab] = useState<'levels' | 'history'>('levels');
+  const [tierFilter, setTierFilter] = useState<'All' | DifficultyTier>('All');
   const [rewardedClaimed, setRewardedClaimed] = useState(false);
   const [rewardedNotice, setRewardedNotice] = useState<string | null>(null);
   const [advancingInterstitial, setAdvancingInterstitial] = useState(false);
+  const [autoNextSec, setAutoNextSec] = useState<number | null>(null);
+  const [autoNextPaused, setAutoNextPaused] = useState(false);
 
   useEffect(() => {
     const el = mountRef.current;
@@ -198,7 +303,10 @@ export default function App() {
 
     const engine = new SandwichEngine(el, (nextHud) => {
       setHud(nextHud);
-      setMode(nextHud.mode);
+      setGameMode(nextHud.mode);
+      setMusicEnabled(nextHud.musicEnabled);
+      setSfxEnabled(nextHud.sfxEnabled);
+      setMasterVolume(nextHud.masterVolume);
       setGraphicsQuality(nextHud.graphicsQuality);
       if (
         nextHud.status === 'victory' ||
@@ -217,15 +325,28 @@ export default function App() {
     };
   }, []);
 
-  const toggleSound = () => {
-    const next = !soundEnabled;
-    setSoundEnabled(next);
-    engineRef.current?.setSoundEnabled(next);
+  const toggleMusic = () => {
+    const next = !musicEnabled;
+    setMusicEnabled(next);
+    engineRef.current?.setMusicEnabled(next);
+    engineRef.current?.playClickSound();
+  };
+
+  const toggleSfx = () => {
+    const next = !sfxEnabled;
+    setSfxEnabled(next);
+    engineRef.current?.setSfxEnabled(next);
     if (next) engineRef.current?.playClickSound();
   };
 
+  const handleMasterVolumeChange = (vol: number) => {
+    const clamped = Math.max(0, Math.min(1, vol));
+    setMasterVolume(clamped);
+    engineRef.current?.setMasterVolume(clamped);
+  };
+
   const handleSetMode = (nextMode: GameMode) => {
-    setMode(nextMode);
+    setGameMode(nextMode);
     engineRef.current?.playClickSound();
     engineRef.current?.setMode(nextMode);
   };
@@ -236,27 +357,69 @@ export default function App() {
     engineRef.current?.setGraphicsQuality(nextQuality);
   };
 
-  const handlePlayLevel = (lvl: number) => {
+  const handlePlayLevel = (lvl: number, modeOverride?: GameMode) => {
+    const targetMode = modeOverride ?? gameMode;
+    setGameMode(targetMode);
     setShowLevelSelect(false);
     setRewardedClaimed(false);
     setRewardedNotice(null);
+    setAutoNextSec(null);
+    setAutoNextPaused(false);
     setSelectedLevel(lvl);
-    engineRef.current?.startLevel(lvl);
+    engineRef.current?.startLevel(lvl, targetMode);
   };
 
   const handleNextLevel = async (nextLvl: number) => {
     if (advancingInterstitial) return;
     setAdvancingInterstitial(true);
+    setAutoNextSec(null);
     try {
       await adService.maybeShowInterstitial(nextLvl);
       setRewardedClaimed(false);
       setRewardedNotice(null);
+      setAutoNextPaused(false);
       setSelectedLevel(nextLvl);
       engineRef.current?.nextLevel();
     } finally {
       setAdvancingInterstitial(false);
     }
   };
+
+  // Automatic next-level transition timer on Victory (Automatic Mode only)
+  useEffect(() => {
+    if (hud.status !== 'victory' || hud.mode !== 'auto') {
+      setAutoNextSec(null);
+      setAutoNextPaused(false);
+      return;
+    }
+    if (autoNextPaused || advancingInterstitial) return;
+
+    setAutoNextSec(3);
+    const interval = window.setInterval(() => {
+      setAutoNextSec((prev) => {
+        if (prev === null) return null;
+        if (prev <= 1) {
+          window.clearInterval(interval);
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => window.clearInterval(interval);
+  }, [hud.status, hud.mode, hud.level, autoNextPaused, advancingInterstitial]);
+
+  useEffect(() => {
+    if (
+      hud.status === 'victory' &&
+      hud.mode === 'auto' &&
+      autoNextSec === 0 &&
+      !autoNextPaused &&
+      !advancingInterstitial
+    ) {
+      void handleNextLevel(hud.level + 1);
+    }
+  }, [autoNextSec, hud.status, hud.mode, hud.level, autoNextPaused, advancingInterstitial]);
 
   const handleDoubleCoinsReward = async () => {
     if (rewardedClaimed) return;
@@ -291,6 +454,14 @@ export default function App() {
   const visibleLevels = useMemo(
     () => getLevelList(Math.max(BASE_CAMPAIGN_COUNT, saveData.unlockedLevel + 5)),
     [saveData.unlockedLevel],
+  );
+
+  const filteredLevels = useMemo(
+    () =>
+      tierFilter === 'All'
+        ? visibleLevels
+        : visibleLevels.filter((lvl) => lvl.difficulty === tierFilter),
+    [visibleLevels, tierFilter],
   );
 
   const selectedLevelCfg = useMemo(
@@ -347,19 +518,28 @@ export default function App() {
               </div>
 
               <button
-                onClick={toggleSound}
-                aria-label={soundEnabled ? 'Mute sound' : 'Unmute sound'}
-                className="flex items-center gap-1.5 rounded-xl border-2 border-slate-200 bg-white px-3 py-1.5 text-sm font-bold text-slate-800 shadow-md transition hover:bg-slate-50 active:scale-95"
+                onClick={toggleMusic}
+                aria-label={musicEnabled ? 'Mute music' : 'Unmute music'}
+                className="flex items-center gap-1.5 rounded-xl border-2 border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 shadow-md transition hover:bg-slate-50 active:scale-95 sm:text-sm"
               >
-                {soundEnabled ? (
+                <Music className={`h-4 w-4 ${musicEnabled ? 'text-emerald-600' : 'text-rose-500'}`} />
+                <span className="hidden sm:inline">{musicEnabled ? 'Music On' : 'Music Off'}</span>
+              </button>
+
+              <button
+                onClick={toggleSfx}
+                aria-label={sfxEnabled ? 'Mute sound effects' : 'Unmute sound effects'}
+                className="flex items-center gap-1.5 rounded-xl border-2 border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 shadow-md transition hover:bg-slate-50 active:scale-95 sm:text-sm"
+              >
+                {sfxEnabled ? (
                   <>
                     <Volume2 className="h-4 w-4 text-emerald-600" />
-                    <span className="hidden sm:inline">Sound On</span>
+                    <span className="hidden sm:inline">SFX On</span>
                   </>
                 ) : (
                   <>
                     <VolumeX className="h-4 w-4 text-rose-500" />
-                    <span className="hidden sm:inline">Sound Off</span>
+                    <span className="hidden sm:inline">SFX Off</span>
                   </>
                 )}
               </button>
@@ -371,53 +551,61 @@ export default function App() {
             <>
               <div className="mx-auto mt-1 text-center">
                 <div className="inline-block rounded-lg border border-orange-300 bg-orange-500 px-3 py-0.5 text-xs font-extrabold tracking-wide text-white shadow">
-                  50+ Endless Deli Levels · Auto AI & Manual
+                  100+ Unique Customer Levels · Manual & Auto Play
                 </div>
                 <h1 className="font-display mt-2 text-4xl font-extrabold tracking-tight text-white drop-shadow-[0_4px_0_rgba(194,65,12,0.95)] sm:text-6xl">
                   SANDWICH DASH 3D
                 </h1>
                 <p className="mt-1 text-sm font-bold text-slate-800 drop-shadow-[0_1px_0_rgba(255,255,255,0.85)] sm:text-base">
-                  Complete chef missions, dodge hazards & stack to the finish!
+                  Check his 2-second thought cloud, stack his order & watch his reactions!
                 </p>
               </div>
 
               {/* Bottom Controls Panel */}
               <div className="pointer-events-auto mx-auto mb-1 flex w-full max-w-md flex-col items-center gap-2.5 rounded-2xl border-2 border-white bg-white/95 p-4 shadow-xl">
-                {/* Auto AI / Manual Mode Toggle */}
-                <div className="grid w-full grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1">
-                  <button
-                    type="button"
-                    onClick={() => handleSetMode('auto')}
-                    className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-extrabold whitespace-nowrap transition ${
-                      mode === 'auto'
-                        ? 'bg-emerald-600 text-white shadow-sm'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    <Bot className="h-4 w-4" />
-                    AUTO AI MODE
-                  </button>
+                {/* Play Mode Selector: Manual Play vs Automatic Play */}
+                <div
+                  className="grid w-full grid-cols-2 gap-2"
+                  role="group"
+                  aria-label="Play mode selection"
+                >
                   <button
                     type="button"
                     onClick={() => handleSetMode('manual')}
-                    className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-extrabold whitespace-nowrap transition ${
-                      mode === 'manual'
-                        ? 'bg-orange-500 text-white shadow-sm'
-                        : 'text-slate-600 hover:text-slate-900'
+                    className={`flex items-center justify-center gap-1.5 rounded-xl border-2 px-3 py-2 text-xs font-extrabold transition active:scale-95 ${
+                      gameMode === 'manual'
+                        ? 'border-orange-500 bg-orange-50 text-orange-900 shadow-sm'
+                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
                     }`}
                   >
-                    <Hand className="h-4 w-4" />
-                    MANUAL MODE
+                    <Gamepad2
+                      className={`h-4 w-4 ${gameMode === 'manual' ? 'text-orange-600' : 'text-slate-400'}`}
+                    />
+                    <span>MANUAL PLAY</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSetMode('auto')}
+                    className={`flex items-center justify-center gap-1.5 rounded-xl border-2 px-3 py-2 text-xs font-extrabold transition active:scale-95 ${
+                      gameMode === 'auto'
+                        ? 'border-emerald-500 bg-emerald-50 text-emerald-900 shadow-sm'
+                        : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Bot
+                      className={`h-4 w-4 ${gameMode === 'auto' ? 'text-emerald-600' : 'text-slate-400'}`}
+                    />
+                    <span>AUTOMATIC PLAY</span>
                   </button>
                 </div>
 
                 {/* Selected Level Mission Preview */}
                 <div className="w-full rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-left">
-                  <div className="flex items-center justify-between text-xs font-extrabold text-amber-950">
-                    <span>
-                      Level {selectedLevel}: {selectedLevelCfg.title}
+                  <div className="flex items-center justify-between gap-2 text-xs font-extrabold text-amber-950">
+                    <span className="truncate">
+                      Lvl {selectedLevel}: {selectedLevelCfg.title} · {selectedLevelCfg.difficulty}
                     </span>
-                    <span className="text-orange-700">{selectedLevelCfg.customer.name}</span>
+                    <span className="shrink-0 text-orange-700">{selectedLevelCfg.customer.name}</span>
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] font-bold text-slate-700">
                     {(selectedLevelCfg.missionRequirements ?? []).map((req) => (
@@ -426,20 +614,58 @@ export default function App() {
                           className="inline-block h-2 w-2 rounded-sm"
                           style={{ backgroundColor: INGREDIENT_CATALOG[req.type].color }}
                         />
-                        {req.required} {INGREDIENT_CATALOG[req.type].name}
+                        {req.required} {shortIngredientName(req.type)}
                       </span>
                     ))}
-                    <span className="text-slate-500">· Avoid rotten</span>
+                    {(selectedLevelCfg.forbiddenIngredients?.length ?? 0) > 0 && (
+                      <span className="text-rose-600">
+                        · Avoid{' '}
+                        {selectedLevelCfg.forbiddenIngredients!
+                          .slice(0, 2)
+                          .map((t) => shortIngredientName(t))
+                          .join(', ')}
+                      </span>
+                    )}
                   </div>
+                  {selectedLevelCfg.specialEvent && (
+                    <div className="mt-1 text-[11px] font-extrabold text-purple-700">
+                      Special: {selectedLevelCfg.specialEvent.title}
+                    </div>
+                  )}
                 </div>
 
                 <button
-                  onClick={() => handlePlayLevel(selectedLevel)}
-                  className="font-display flex w-full items-center justify-center gap-2 rounded-xl border-b-4 border-emerald-700 bg-emerald-500 py-3 text-2xl font-extrabold text-white shadow-lg transition hover:bg-emerald-400 active:translate-y-0.5"
+                  onClick={() => handlePlayLevel(selectedLevel, gameMode)}
+                  className={`font-display flex w-full items-center justify-center gap-2 rounded-xl border-b-4 py-3 text-xl font-extrabold text-white shadow-lg transition active:translate-y-0.5 sm:text-2xl ${
+                    gameMode === 'manual'
+                      ? 'border-orange-700 bg-orange-500 hover:bg-orange-400'
+                      : 'border-emerald-700 bg-emerald-500 hover:bg-emerald-400'
+                  }`}
                 >
                   <Play className="h-6 w-6 fill-current" />
-                  {mode === 'auto' ? `WATCH AI PLAY LVL ${selectedLevel}` : `PLAY LEVEL ${selectedLevel}`}
+                  <span>PLAY LEVEL {selectedLevel}</span>
+                  <span className="rounded-lg bg-black/20 px-2 py-0.5 text-xs uppercase tracking-wide">
+                    {gameMode === 'manual' ? 'Manual' : 'Auto'}
+                  </span>
                 </button>
+
+                {/* Master Volume Slider */}
+                <div className="flex w-full items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5">
+                  <Volume2 className="h-4 w-4 shrink-0 text-slate-600" />
+                  <span className="text-[11px] font-extrabold text-slate-700">Volume</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={Math.round(masterVolume * 100)}
+                    onChange={(e) => handleMasterVolumeChange(Number(e.target.value) / 100)}
+                    aria-label="Master volume"
+                    className="h-1.5 flex-1 cursor-pointer accent-orange-500"
+                  />
+                  <span className="font-mono-num w-9 text-right text-[11px] font-extrabold text-slate-700">
+                    {Math.round(masterVolume * 100)}%
+                  </span>
+                </div>
 
                 <div className="flex w-full items-center gap-2">
                   <button
@@ -467,9 +693,9 @@ export default function App() {
                 </div>
 
                 <p className="text-center text-[11px] font-semibold text-slate-500">
-                  {mode === 'auto'
-                    ? 'AI scans lanes, prioritizes mission items & dodges hazards automatically'
-                    : 'Desktop: Mouse / A-D / Arrows (Space to Jump) · Mobile: Swipe Left/Right'}
+                  {gameMode === 'manual'
+                    ? 'Desktop: A/D or Arrows + Space Jump · Mobile: Swipe or Touch Buttons'
+                    : 'Customer shows order for 2s, then AI stacks & delivers automatically'}
                 </p>
 
                 <AdBannerSlot placement="menu_bottom" />
@@ -519,55 +745,84 @@ export default function App() {
               </div>
 
               {modalTab === 'levels' ? (
-                <div className="grid max-h-[60vh] grid-cols-2 gap-2.5 overflow-y-auto pr-1 sm:grid-cols-4 md:grid-cols-5">
-                  {visibleLevels.map((lvl) => {
-                    const unlocked = lvl.level <= saveData.unlockedLevel;
-                    const record = saveData.completedLevels[lvl.level];
-                    const stars = record?.stars ?? 0;
+                <>
+                  <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
+                    {(['All', 'Easy', 'Medium', 'Hard', 'Expert', 'Master Chef'] as const).map(
+                      (tier) => (
+                        <button
+                          key={tier}
+                          type="button"
+                          onClick={() => setTierFilter(tier)}
+                          className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold transition ${
+                            tierFilter === tier
+                              ? 'bg-slate-900 text-white'
+                              : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                          }`}
+                        >
+                          {tier}
+                        </button>
+                      ),
+                    )}
+                  </div>
+                  <div className="grid max-h-[55vh] grid-cols-2 gap-2.5 overflow-y-auto pr-1 sm:grid-cols-4 md:grid-cols-5">
+                    {filteredLevels.map((lvl) => {
+                      const unlocked = lvl.level <= saveData.unlockedLevel;
+                      const record = saveData.completedLevels[lvl.level];
+                      const stars = record?.stars ?? 0;
 
-                    return (
-                      <button
-                        key={lvl.level}
-                        disabled={!unlocked}
-                        onClick={() => handlePlayLevel(lvl.level)}
-                        className={`flex flex-col items-center justify-between rounded-xl border-2 p-2.5 text-center transition ${
-                          unlocked
-                            ? lvl.level === selectedLevel
-                              ? 'border-orange-500 bg-orange-50 shadow-sm hover:bg-orange-100 active:scale-95'
-                              : 'border-amber-300 bg-amber-50 hover:border-orange-400 hover:bg-orange-50 active:scale-95'
-                            : 'cursor-not-allowed border-slate-200 bg-slate-100 opacity-65'
-                        }`}
-                      >
-                        <div className="flex w-full items-center justify-between">
-                          <span className="font-display text-lg font-extrabold text-slate-900">
-                            {unlocked ? lvl.level : <Lock className="h-4 w-4 text-slate-400" />}
+                      return (
+                        <button
+                          key={lvl.level}
+                          disabled={!unlocked}
+                          onClick={() => handlePlayLevel(lvl.level)}
+                          className={`flex flex-col items-center justify-between rounded-xl border-2 p-2.5 text-center transition ${
+                            unlocked
+                              ? lvl.level === selectedLevel
+                                ? 'border-orange-500 bg-orange-50 shadow-sm hover:bg-orange-100 active:scale-95'
+                                : 'border-amber-300 bg-amber-50 hover:border-orange-400 hover:bg-orange-50 active:scale-95'
+                              : 'cursor-not-allowed border-slate-200 bg-slate-100 opacity-65'
+                          }`}
+                        >
+                          <div className="flex w-full items-center justify-between">
+                            <span className="font-display text-lg font-extrabold text-slate-900">
+                              {unlocked ? lvl.level : <Lock className="h-4 w-4 text-slate-400" />}
+                            </span>
+                            {record?.missionCompleted ? (
+                              <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                            ) : (
+                              <span className="text-[9px] font-extrabold uppercase text-slate-400">
+                                {lvl.difficulty}
+                              </span>
+                            )}
+                          </div>
+                          <span className="mt-0.5 line-clamp-1 text-[11px] font-extrabold text-slate-800">
+                            {lvl.title}
                           </span>
-                          {record?.missionCompleted && (
-                            <CheckCircle2 className="h-4 w-4 text-emerald-600" />
+                          <span className="line-clamp-1 text-[10px] font-semibold text-orange-700">
+                            {lvl.customer.name}
+                          </span>
+                          {lvl.specialEvent && (
+                            <span className="line-clamp-1 text-[9px] font-extrabold text-purple-700">
+                              {lvl.specialEvent.title}
+                            </span>
                           )}
-                        </div>
-                        <span className="mt-0.5 line-clamp-1 text-[11px] font-extrabold text-slate-800">
-                          {lvl.title}
-                        </span>
-                        <span className="line-clamp-1 text-[10px] font-semibold text-orange-700">
-                          {lvl.missionRequirements?.length ?? 1} goals · {lvl.customer.name}
-                        </span>
-                        <div className="mt-1.5 flex items-center gap-0.5">
-                          {[1, 2, 3].map((s) => (
-                            <Star
-                              key={s}
-                              className={`h-3.5 w-3.5 ${
-                                s <= stars
-                                  ? 'fill-amber-400 text-amber-500'
-                                  : 'text-slate-300'
-                              }`}
-                            />
-                          ))}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
+                          <div className="mt-1.5 flex items-center gap-0.5">
+                            {[1, 2, 3].map((s) => (
+                              <Star
+                                key={s}
+                                className={`h-3.5 w-3.5 ${
+                                  s <= stars
+                                    ? 'fill-amber-400 text-amber-500'
+                                    : 'text-slate-300'
+                                }`}
+                              />
+                            ))}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </>
               ) : (
                 <div className="max-h-[60vh] space-y-2 overflow-y-auto pr-1">
                   {saveData.missionHistory.length === 0 ? (
@@ -617,12 +872,22 @@ export default function App() {
         </div>
       )}
 
-      {/* GAMEPLAY HUD - COMPACT TOP BAR ONLY, CLEAR CENTER VIEW */}
+      {/* PRE-LEVEL 2-SECOND CARTOON THOUGHT CLOUDS (ALL REQUESTED INGREDIENTS SHOWN ONLY BEFORE RUN STARTS) */}
+      {hud.status === 'playing' &&
+        hud.missionIntroRemaining > 0 &&
+        hud.mission.targets.length > 0 && (
+          <CustomerThoughtCloud
+            targets={hud.mission.targets}
+            thoughtScreenPos={hud.thoughtScreenPos}
+          />
+        )}
+
+      {/* GAMEPLAY HUD - COMPACT TOP BAR ONLY, CLEAR CENTER VIEW & RUNWAY */}
       {hud.status === 'playing' && (
         <div className="pointer-events-none absolute inset-0 flex flex-col justify-between px-2.5 pt-2.5 pb-3 sm:px-4 sm:pt-3">
           <div className="relative mx-auto w-full max-w-4xl">
-            <div className="rounded-xl border border-white/15 bg-slate-950/70 px-2.5 py-1.5 text-white shadow-lg sm:px-3.5 sm:py-2">
-              {/* Row 1: Level, Score, Distance Progress & Controls */}
+            <div className="rounded-xl border border-white/15 bg-slate-950/75 px-2.5 py-1.5 text-white shadow-lg sm:px-3.5 sm:py-2">
+              {/* Row 1: Level, Score, Happiness, Timer, Distance Progress & Controls */}
               <div className="flex items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-2 sm:gap-3">
                   <div className="flex items-baseline gap-1.5 whitespace-nowrap">
@@ -630,7 +895,7 @@ export default function App() {
                       LVL {hud.level}
                     </span>
                     <span className="hidden truncate text-xs font-semibold text-slate-200 md:inline">
-                      {hud.levelTitle}
+                      {hud.customerName} · {hud.difficulty}
                     </span>
                   </div>
 
@@ -643,27 +908,43 @@ export default function App() {
                     </span>
                   </div>
 
-                  <div className="hidden items-baseline gap-1 whitespace-nowrap sm:flex">
-                    <span className="h-3 w-px bg-white/20 mr-1" aria-hidden="true" />
-                    <span className="font-mono-num text-xs font-bold text-slate-200">
-                      {hud.stackCount} pcs
-                    </span>
+                  <div className="flex items-center gap-1 whitespace-nowrap">
+                    <span className="mr-0.5 h-3 w-px bg-white/20" aria-hidden="true" />
+                    <Heart
+                      className={`h-3.5 w-3.5 ${
+                        hud.happiness >= 70
+                          ? 'fill-emerald-400 text-emerald-400'
+                          : hud.happiness >= 40
+                            ? 'fill-amber-300 text-amber-300'
+                            : 'fill-rose-500 text-rose-500'
+                      }`}
+                    />
                     <span
                       className={`font-mono-num text-xs font-extrabold ${
-                        hud.qualityPercent >= 70
+                        hud.happiness >= 70
                           ? 'text-emerald-400'
-                          : hud.qualityPercent >= 45
+                          : hud.happiness >= 40
                             ? 'text-amber-300'
                             : 'text-rose-400'
                       }`}
                     >
-                      · {hud.qualityPercent}%
+                      {hud.happiness}%
+                    </span>
+                    <span className="hidden font-mono-num text-xs font-bold text-slate-300 sm:inline">
+                      · {hud.stackCount} pcs
                     </span>
                   </div>
+
+                  {hud.timeLimitRemaining !== null && (
+                    <div className="flex items-center gap-1 whitespace-nowrap text-xs font-extrabold text-amber-300">
+                      <Clock className="h-3.5 w-3.5" />
+                      <span className="font-mono-num">{hud.timeLimitRemaining.toFixed(1)}s</span>
+                    </div>
+                  )}
                 </div>
 
                 {/* Inline Progress Bar on Desktop */}
-                <div className="hidden max-w-[180px] flex-1 items-center gap-1.5 lg:flex">
+                <div className="hidden max-w-[165px] flex-1 items-center gap-1.5 lg:flex">
                   <span className="font-mono-num text-[10px] font-bold text-slate-300">
                     {hud.distance}m
                   </span>
@@ -681,33 +962,48 @@ export default function App() {
                 {/* Compact Controls */}
                 <div className="flex items-center gap-1.5">
                   <button
-                    onClick={() => engineRef.current?.toggleMode()}
-                    className={`pointer-events-auto flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-extrabold transition active:scale-95 sm:h-8 sm:px-2.5 sm:text-xs ${
+                    type="button"
+                    onClick={() => handleSetMode(hud.mode === 'auto' ? 'manual' : 'auto')}
+                    title="Switch Play Mode"
+                    className={`pointer-events-auto hidden items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-extrabold text-white transition active:scale-95 sm:flex ${
                       hud.mode === 'auto'
-                        ? 'bg-emerald-600 text-white hover:bg-emerald-500'
-                        : 'bg-orange-500 text-white hover:bg-orange-400'
+                        ? 'bg-emerald-600/90 hover:bg-emerald-500'
+                        : 'bg-orange-600/90 hover:bg-orange-500'
                     }`}
                   >
                     {hud.mode === 'auto' ? (
                       <>
                         <Bot className="h-3.5 w-3.5" />
-                        <span>AI</span>
-                        <span className="hidden sm:inline">AUTO</span>
+                        AUTO
                       </>
                     ) : (
                       <>
-                        <Hand className="h-3.5 w-3.5" />
-                        <span>MANUAL</span>
+                        <Gamepad2 className="h-3.5 w-3.5" />
+                        MANUAL
                       </>
                     )}
                   </button>
 
                   <button
-                    onClick={toggleSound}
-                    aria-label="Toggle sound"
-                    className="pointer-events-auto flex h-7 w-7 items-center justify-center rounded-lg bg-white/15 text-white transition hover:bg-white/25 active:scale-95 sm:h-8 sm:w-8"
+                    onClick={toggleMusic}
+                    aria-label={musicEnabled ? 'Mute music' : 'Unmute music'}
+                    title={musicEnabled ? 'Music On' : 'Music Off'}
+                    className="pointer-events-auto flex h-8 w-8 items-center justify-center rounded-lg bg-white/15 text-white transition hover:bg-white/25 active:scale-95"
                   >
-                    {soundEnabled ? (
+                    <Music
+                      className={`h-3.5 w-3.5 sm:h-4 sm:w-4 ${
+                        musicEnabled ? 'text-emerald-400' : 'text-rose-400'
+                      }`}
+                    />
+                  </button>
+
+                  <button
+                    onClick={toggleSfx}
+                    aria-label={sfxEnabled ? 'Mute SFX' : 'Unmute SFX'}
+                    title={sfxEnabled ? 'SFX On' : 'SFX Off'}
+                    className="pointer-events-auto flex h-8 w-8 items-center justify-center rounded-lg bg-white/15 text-white transition hover:bg-white/25 active:scale-95"
+                  >
+                    {sfxEnabled ? (
                       <Volume2 className="h-3.5 w-3.5 text-emerald-400 sm:h-4 sm:w-4" />
                     ) : (
                       <VolumeX className="h-3.5 w-3.5 text-rose-400 sm:h-4 sm:w-4" />
@@ -717,9 +1013,19 @@ export default function App() {
                   <button
                     onClick={() => engineRef.current?.pauseGame()}
                     aria-label="Pause game"
-                    className="pointer-events-auto flex h-7 w-7 items-center justify-center rounded-lg bg-white/15 text-white transition hover:bg-white/25 active:scale-95 sm:h-8 sm:w-8"
+                    title="Pause"
+                    className="pointer-events-auto flex h-8 w-8 items-center justify-center rounded-lg bg-white/15 text-white transition hover:bg-white/25 active:scale-95"
                   >
                     <Pause className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                  </button>
+
+                  <button
+                    onClick={() => engineRef.current?.stopGame()}
+                    aria-label="Stop game"
+                    title="Stop Run"
+                    className="pointer-events-auto flex h-8 w-8 items-center justify-center rounded-lg bg-rose-500/80 text-white transition hover:bg-rose-500 active:scale-95"
+                  >
+                    <Square className="h-3 w-3 fill-current sm:h-3.5 sm:w-3.5" />
                   </button>
                 </div>
               </div>
@@ -740,7 +1046,7 @@ export default function App() {
                 </span>
               </div>
 
-              {/* Row 2: Compact Horizontal Ingredient Mission Tracker */}
+              {/* Row 2: Compact Horizontal Ingredient Mission Tracker + Forbidden Avoid List */}
               <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-white/15 pt-1">
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 sm:gap-x-3.5">
                   <Target className="h-3 w-3 shrink-0 text-amber-400 sm:h-3.5 sm:w-3.5" />
@@ -764,30 +1070,46 @@ export default function App() {
                       )}
                     </div>
                   ))}
+                  {hud.specialEvent && (
+                    <span className="text-[11px] font-extrabold text-purple-300">
+                      · {hud.specialEvent.title}
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2 text-[10px] font-bold sm:text-[11px]">
+                  {hud.mission.forbiddenIngredients.length > 0 && (
+                    <span className="text-rose-300">
+                      Avoid:{' '}
+                      {hud.mission.forbiddenIngredients
+                        .slice(0, 2)
+                        .map((t) => shortIngredientName(t))
+                        .join(', ')}
+                    </span>
+                  )}
                   <span
                     className={
-                      hud.mission.rottenCollected === 0 ? 'text-emerald-300' : 'text-rose-400'
+                      hud.mission.wrongCollected === 0 ? 'text-emerald-300' : 'text-rose-400'
                     }
                   >
-                    {hud.mission.rottenCollected === 0
-                      ? 'Clean'
-                      : `${hud.mission.rottenCollected} Rotten`}
+                    · {hud.mission.wrongCollected === 0 ? 'Clean' : `${hud.mission.wrongCollected} Wrong`}
                   </span>
-                  {hud.mode === 'auto' && hud.aiActionLabel && (
+                  {hud.mode === 'auto' && hud.aiActionLabel ? (
                     <span className="hidden text-slate-300 md:inline">
                       · {hud.aiActionLabel}
                     </span>
-                  )}
+                  ) : hud.mode === 'manual' ? (
+                    <span className="hidden text-amber-200 md:inline">
+                      · A/D or Arrows · Space Jump
+                    </span>
+                  ) : null}
                 </div>
               </div>
             </div>
 
-            {/* Small Top-Anchored Ingredient Notification (fades out cleanly in ~0.85s, never blocks center view) */}
+            {/* Subtle top-left ingredient pickup toast (clear of Giant Man & speech bubble) */}
             {hud.eventBanner && (
-              <div className="pointer-events-none absolute top-full left-1/2 mt-1.5 -translate-x-1/2">
+              <div className="pointer-events-none absolute top-full left-0 mt-1.5">
                 <div
                   key={`${hud.eventBanner}-${hud.stackCount}-${hud.score}`}
                   className={`animate-hud-toast inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-0.5 text-[11px] font-extrabold shadow-md sm:text-xs ${
@@ -806,21 +1128,44 @@ export default function App() {
             )}
           </div>
 
-          {/* Bottom-Right Jump Button in Manual Mode for Touch */}
-          <div className="flex justify-end pb-1">
-            {hud.mode === 'manual' && (
+          {/* Corner Touch / Manual Action Buttons (keep lower-middle sandwich 100% clear) */}
+          {hud.mode === 'manual' && hud.missionIntroRemaining <= 0 && (
+            <div className="pointer-events-none flex items-end justify-between pb-2 lg:hidden">
+              <div className="pointer-events-auto flex items-center gap-2">
+                <button
+                  type="button"
+                  aria-label="Move left"
+                  onPointerDown={() => engineRef.current?.setManualMoveInput(-1)}
+                  onPointerUp={() => engineRef.current?.setManualMoveInput(0)}
+                  onPointerLeave={() => engineRef.current?.setManualMoveInput(0)}
+                  onPointerCancel={() => engineRef.current?.setManualMoveInput(0)}
+                  className="flex h-14 w-14 items-center justify-center rounded-2xl border border-white/25 bg-slate-950/55 text-white shadow-lg active:scale-95 active:bg-slate-900/80"
+                >
+                  <ArrowLeft className="h-7 w-7" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Move right"
+                  onPointerDown={() => engineRef.current?.setManualMoveInput(1)}
+                  onPointerUp={() => engineRef.current?.setManualMoveInput(0)}
+                  onPointerLeave={() => engineRef.current?.setManualMoveInput(0)}
+                  onPointerCancel={() => engineRef.current?.setManualMoveInput(0)}
+                  className="flex h-14 w-14 items-center justify-center rounded-2xl border border-white/25 bg-slate-950/55 text-white shadow-lg active:scale-95 active:bg-slate-900/80"
+                >
+                  <ArrowRight className="h-7 w-7" />
+                </button>
+              </div>
               <button
                 type="button"
-                onPointerDown={(e) => {
-                  e.stopPropagation();
-                  engineRef.current?.tryJump();
-                }}
-                className="pointer-events-auto font-display rounded-xl border-b-4 border-orange-700 bg-orange-500 px-5 py-2.5 text-sm font-extrabold tracking-wide text-white shadow-lg transition hover:bg-orange-400 active:translate-y-0.5 sm:hidden"
+                aria-label="Jump"
+                onPointerDown={() => engineRef.current?.tryJump()}
+                className="pointer-events-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-300/40 bg-orange-500/85 text-white shadow-lg active:scale-95 active:bg-orange-400"
               >
-                JUMP
+                <ArrowUp className="h-7 w-7" />
               </button>
-            )}
-          </div>
+            </div>
+          )}
+          {(hud.mode === 'auto' || hud.missionIntroRemaining > 0) && <div className="pb-1" />}
         </div>
       )}
 
@@ -833,7 +1178,7 @@ export default function App() {
               Level {hud.level}: {hud.levelTitle}
             </p>
 
-            <div className="mt-5 flex flex-col gap-2.5">
+            <div className="mt-4 flex flex-col gap-2.5">
               <button
                 onClick={() => engineRef.current?.resumeGame()}
                 className="font-display flex items-center justify-center gap-2 rounded-xl border-b-4 border-emerald-700 bg-emerald-500 py-3 text-lg font-extrabold text-white hover:bg-emerald-400"
@@ -841,22 +1186,74 @@ export default function App() {
                 <Play className="h-5 w-5 fill-current" />
                 RESUME
               </button>
-              <button
-                onClick={() => engineRef.current?.toggleMode()}
-                className="font-display flex items-center justify-center gap-2 rounded-xl border-2 border-slate-200 bg-slate-50 py-2.5 text-sm font-extrabold text-slate-800 hover:bg-slate-100"
-              >
-                {hud.mode === 'auto' ? (
-                  <>
-                    <Hand className="h-4 w-4 text-orange-500" />
-                    SWITCH TO MANUAL MODE
-                  </>
-                ) : (
-                  <>
-                    <Bot className="h-4 w-4 text-emerald-600" />
-                    SWITCH TO AUTO AI MODE
-                  </>
-                )}
-              </button>
+
+              {/* Mode Switcher */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleSetMode('manual')}
+                  className={`flex items-center justify-center gap-1.5 rounded-xl border-2 py-2 text-xs font-extrabold transition ${
+                    hud.mode === 'manual'
+                      ? 'border-orange-500 bg-orange-50 text-orange-900'
+                      : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  <Gamepad2 className="h-4 w-4" />
+                  Manual
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSetMode('auto')}
+                  className={`flex items-center justify-center gap-1.5 rounded-xl border-2 py-2 text-xs font-extrabold transition ${
+                    hud.mode === 'auto'
+                      ? 'border-emerald-500 bg-emerald-50 text-emerald-900'
+                      : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  <Bot className="h-4 w-4" />
+                  Automatic
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  onClick={toggleMusic}
+                  className="flex items-center justify-center gap-1.5 rounded-xl border-2 border-slate-200 bg-slate-50 py-2 text-xs font-extrabold text-slate-800 hover:bg-slate-100"
+                >
+                  <Music className={`h-4 w-4 ${musicEnabled ? 'text-emerald-600' : 'text-rose-500'}`} />
+                  {musicEnabled ? 'Music On' : 'Music Off'}
+                </button>
+                <button
+                  onClick={toggleSfx}
+                  className="flex items-center justify-center gap-1.5 rounded-xl border-2 border-slate-200 bg-slate-50 py-2 text-xs font-extrabold text-slate-800 hover:bg-slate-100"
+                >
+                  {sfxEnabled ? (
+                    <Volume2 className="h-4 w-4 text-emerald-600" />
+                  ) : (
+                    <VolumeX className="h-4 w-4 text-rose-500" />
+                  )}
+                  {sfxEnabled ? 'SFX On' : 'SFX Off'}
+                </button>
+              </div>
+
+              {/* Master Volume Slider */}
+              <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+                <Volume2 className="h-4 w-4 shrink-0 text-slate-600" />
+                <span className="text-xs font-extrabold text-slate-700">Master</span>
+                <input
+                  type="range"
+                  min={0}
+                  max={100}
+                  value={Math.round(masterVolume * 100)}
+                  onChange={(e) => handleMasterVolumeChange(Number(e.target.value) / 100)}
+                  aria-label="Master volume"
+                  className="h-1.5 flex-1 cursor-pointer accent-orange-500"
+                />
+                <span className="font-mono-num w-9 text-right text-xs font-extrabold text-slate-700">
+                  {Math.round(masterVolume * 100)}%
+                </span>
+              </div>
+
               <button
                 onClick={() => engineRef.current?.restartLevel()}
                 className="font-display flex items-center justify-center gap-2 rounded-xl border-b-4 border-amber-600 bg-amber-400 py-2.5 text-base font-extrabold text-slate-950 hover:bg-amber-300"
@@ -889,52 +1286,30 @@ export default function App() {
               </div>
 
               <button
-                onClick={() => engineRef.current?.returnToMenu()}
-                className="font-display flex items-center justify-center gap-2 rounded-xl border-2 border-slate-200 bg-slate-100 py-2.5 text-base font-extrabold text-slate-700 hover:bg-slate-200"
+                onClick={() => engineRef.current?.stopGame()}
+                className="font-display flex items-center justify-center gap-2 rounded-xl border-2 border-rose-200 bg-rose-50 py-2.5 text-base font-extrabold text-rose-700 hover:bg-rose-100"
               >
-                <Home className="h-4 w-4" />
-                MAIN MENU
+                <Square className="h-4 w-4 fill-current" />
+                STOP RUN
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* LEVEL COMPLETION SCREEN (Docked below Giant Hungry Man so his live reaction shines above!) */}
+      {/* LEVEL COMPLETION SCREEN (Docked below Giant Hungry Man so his face & speech bubble stay clear above!) */}
       {hud.status === 'victory' && hud.completion && (
-        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-between bg-gradient-to-t from-slate-950/75 via-slate-950/15 to-transparent p-3 sm:p-5">
-          {/* Top Customer Live Reaction Bubble */}
-          {(() => {
-            const badge = reactionBadgeStyle(hud.completion.reactionType);
-            return (
-              <div className="mt-1 flex flex-col items-center gap-1 text-center">
-                <div
-                  className={`inline-flex items-center gap-1.5 rounded-xl border-2 px-3.5 py-1.5 text-xs font-extrabold uppercase tracking-wider shadow-lg sm:text-sm ${badge.bg} ${badge.text} ${badge.border}`}
-                >
-                  {hud.completion.reactionType === 'spicy' ? (
-                    <Flame className="h-4 w-4" />
-                  ) : hud.completion.reactionType === 'rotten' ? (
-                    <Skull className="h-4 w-4" />
-                  ) : (
-                    <Sparkles className="h-4 w-4" />
-                  )}
-                  {hud.completion.customerName}: {hud.completion.reactionTitle}
-                </div>
-                <p className="rounded-lg bg-slate-950/75 px-3 py-1 text-xs font-bold italic text-white shadow sm:text-sm">
-                  {hud.completion.reactionQuote}
-                </p>
-              </div>
-            );
-          })()}
-
+        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-end bg-gradient-to-t from-slate-950/75 via-slate-950/15 to-transparent p-3 sm:p-5">
           {/* Bottom Summary & Action Card */}
-          <div className="pointer-events-auto max-h-[56vh] w-full max-w-lg overflow-y-auto rounded-2xl border-2 border-white bg-white/95 p-4 text-center shadow-2xl sm:p-5">
+          <div className="pointer-events-auto max-h-[54vh] w-full max-w-lg overflow-y-auto rounded-2xl border-2 border-white bg-white/95 p-4 text-center shadow-2xl sm:p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-left">
                 <h2 className="font-display text-2xl font-extrabold text-slate-900 sm:text-3xl">
                   LEVEL {hud.level} COMPLETE!
                 </h2>
                 <div className="flex items-center gap-1 text-xs font-bold text-slate-500">
+                  <span>{hud.completion.personalityTag}</span>
+                  <span>·</span>
                   <span>{hud.completion.mode === 'auto' ? 'Auto AI' : 'Manual'}</span>
                   <span>·</span>
                   <Clock className="h-3 w-3 text-slate-400" />
@@ -982,9 +1357,20 @@ export default function App() {
                 </div>
               </div>
               <div>
-                <div className="text-[10px] font-bold uppercase text-slate-400">Quality</div>
-                <div className="font-mono-num text-base font-extrabold text-emerald-600">
-                  {hud.completion.qualityPercent}%
+                <div className="text-[10px] font-bold uppercase text-slate-400">Happiness</div>
+                <div
+                  className={`font-mono-num text-base font-extrabold ${
+                    hud.completion.happiness >= 70
+                      ? 'text-emerald-600'
+                      : hud.completion.happiness >= 40
+                        ? 'text-amber-600'
+                        : 'text-rose-600'
+                  }`}
+                >
+                  {hud.completion.happiness}%
+                </div>
+                <div className="text-[10px] font-bold text-slate-500">
+                  {hud.completion.happinessRating}
                 </div>
               </div>
               <div>
@@ -1073,11 +1459,17 @@ export default function App() {
               >
                 <Play className="h-5 w-5 fill-current" />
                 NEXT LEVEL ({hud.level + 1})
+                {autoNextSec !== null && !autoNextPaused && autoNextSec > 0 && (
+                  <span className="ml-1 rounded-md bg-emerald-700/60 px-2 py-0.5 text-xs font-extrabold">
+                    Auto in {autoNextSec}s
+                  </span>
+                )}
               </button>
 
               <div className="flex gap-2">
                 <button
                   onClick={() => {
+                    setAutoNextPaused(true);
                     setRewardedClaimed(false);
                     setRewardedNotice(null);
                     engineRef.current?.restartLevel();
@@ -1087,8 +1479,20 @@ export default function App() {
                   <RotateCcw className="h-4 w-4" />
                   REPLAY
                 </button>
+                {hud.mode === 'auto' && (
+                  <button
+                    type="button"
+                    onClick={() => setAutoNextPaused((prev) => !prev)}
+                    className="font-display flex items-center justify-center gap-1 rounded-xl border-2 border-slate-200 bg-white px-3 py-2 text-xs font-extrabold text-slate-600 hover:bg-slate-50"
+                  >
+                    {autoNextPaused ? 'Auto Off' : 'Pause Auto'}
+                  </button>
+                )}
                 <button
-                  onClick={() => engineRef.current?.returnToMenu()}
+                  onClick={() => {
+                    setAutoNextPaused(true);
+                    engineRef.current?.returnToMenu();
+                  }}
                   className="font-display flex flex-1 items-center justify-center gap-1.5 rounded-xl border-2 border-slate-200 bg-slate-100 py-2 text-sm font-extrabold text-slate-700 hover:bg-slate-200"
                 >
                   <Home className="h-4 w-4" />

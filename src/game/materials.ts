@@ -16,82 +16,82 @@ export interface LevelAtmosphere {
 
 export function getLevelAtmosphere(level: number): LevelAtmosphere {
   if (level <= 4) {
-    // Sunny Morning Deli (Levels 1-4)
+    // Bright Cyan Ocean Paradise (Levels 1-4)
     return {
-      skyTop: '#0284c7',
-      skyMid: '#38bdf8',
-      skyHorizon: '#fef9c3',
-      fogHex: 0xdbeafe,
+      skyTop: '#06b6d4',
+      skyMid: '#22d3ee',
+      skyHorizon: '#cffafe',
+      fogHex: 0xa5f3fc,
       hemiSky: 0xe0f2fe,
-      hemiGround: 0xfde68a,
+      hemiGround: 0x38bdf8,
       keyColor: 0xfffbeb,
-      keyIntensity: 1.55,
+      keyIntensity: 1.65,
       rimColor: 0x7dd3fc,
-      rimIntensity: 0.58,
+      rimIntensity: 0.62,
       grassTint: 0xffffff,
     };
   }
   if (level <= 8) {
-    // Golden Hour Boulevard (Levels 5-8)
+    // Tropical Cyan Sky (Levels 5-8)
     return {
-      skyTop: '#2563eb',
-      skyMid: '#fb7185',
-      skyHorizon: '#fde68a',
-      fogHex: 0xfed7aa,
-      hemiSky: 0xfecdd3,
-      hemiGround: 0xfdba74,
-      keyColor: 0xffedd5,
-      keyIntensity: 1.65,
+      skyTop: '#0284c7',
+      skyMid: '#38bdf8',
+      skyHorizon: '#bae6fd',
+      fogHex: 0xbae6fd,
+      hemiSky: 0xe0f2fe,
+      hemiGround: 0x0ea5e9,
+      keyColor: 0xfff7ed,
+      keyIntensity: 1.68,
       rimColor: 0x93c5fd,
       rimIntensity: 0.65,
-      grassTint: 0xeef9c8,
+      grassTint: 0xffffff,
     };
   }
   if (level <= 12) {
-    // Tropical Berry Pop (Levels 9-12)
+    // Aqua Horizon Pop (Levels 9-12)
     return {
-      skyTop: '#4f46e5',
-      skyMid: '#ec4899',
-      skyHorizon: '#fef08a',
-      fogHex: 0xfce7f3,
-      hemiSky: 0xf5d0fe,
-      hemiGround: 0xfde68a,
-      keyColor: 0xfff7ed,
-      keyIntensity: 1.58,
+      skyTop: '#0891b2',
+      skyMid: '#22d3ee',
+      skyHorizon: '#e0f2fe',
+      fogHex: 0xbae6fd,
+      hemiSky: 0xecfeff,
+      hemiGround: 0x38bdf8,
+      keyColor: 0xfffbeb,
+      keyIntensity: 1.66,
       rimColor: 0x67e8f9,
       rimIntensity: 0.68,
-      grassTint: 0xd9f99d,
+      grassTint: 0xffffff,
     };
   }
   if (level <= 16) {
-    // Emerald Picnic Park (Levels 13-16)
+    // Azure Coastal Run (Levels 13-16)
     return {
-      skyTop: '#0d9488',
-      skyMid: '#34d399',
-      skyHorizon: '#fef3c7',
-      fogHex: 0xd1fae5,
-      hemiSky: 0xccfbf1,
-      hemiGround: 0xfde68a,
+      skyTop: '#06b6d4',
+      skyMid: '#38bdf8',
+      skyHorizon: '#cffafe',
+      fogHex: 0xa5f3fc,
+      hemiSky: 0xe0f2fe,
+      hemiGround: 0x0ea5e9,
       keyColor: 0xfffbeb,
-      keyIntensity: 1.62,
+      keyIntensity: 1.66,
       rimColor: 0x5eead4,
       rimIntensity: 0.72,
-      grassTint: 0xbef264,
+      grassTint: 0xffffff,
     };
   }
-  // Royal Twilight Gala (Levels 17-20)
+  // Royal Cyan Gala (Levels 17-20+)
   return {
-    skyTop: '#1e1b4b',
-    skyMid: '#6366f1',
-    skyHorizon: '#fbbf24',
-    fogHex: 0xc7d2fe,
-    hemiSky: 0xc7d2fe,
-    hemiGround: 0xfbbf24,
-    keyColor: 0xfef3c7,
-    keyIntensity: 1.6,
+    skyTop: '#0284c7',
+    skyMid: '#22d3ee',
+    skyHorizon: '#e0f2fe',
+    fogHex: 0xbae6fd,
+    hemiSky: 0xe0f2fe,
+    hemiGround: 0x38bdf8,
+    keyColor: 0xfffbeb,
+    keyIntensity: 1.68,
     rimColor: 0x38bdf8,
-    rimIntensity: 0.85,
-    grassTint: 0xa7f3d0,
+    rimIntensity: 0.78,
+    grassTint: 0xffffff,
   };
 }
 
@@ -154,90 +154,104 @@ export function createTrackTexture(anisotropy: number): THREE.CanvasTexture {
   canvas.height = 512;
   const ctx = canvas.getContext('2d')!;
 
-  // Polished warm cream marble/terrazzo runway
-  const grad = ctx.createLinearGradient(0, 0, 512, 0);
-  grad.addColorStop(0, '#fed7aa');
-  grad.addColorStop(0.09, '#fffbf4');
-  grad.addColorStop(0.5, '#ffffff');
-  grad.addColorStop(0.91, '#fffbf4');
-  grad.addColorStop(1, '#fed7aa');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 512, 512);
-
-  // Subtle tile plank bands & specular sheen bands
-  ctx.fillStyle = 'rgba(251, 146, 60, 0.05)';
-  for (let y = 0; y < 512; y += 128) {
-    ctx.fillRect(32, y, 448, 64);
-  }
-  ctx.strokeStyle = 'rgba(253, 186, 116, 0.22)';
-  ctx.lineWidth = 2;
-  for (let y = 0; y < 512; y += 64) {
-    ctx.beginPath();
-    ctx.moveTo(32, y);
-    ctx.lineTo(480, y);
-    ctx.stroke();
+  // Alternating light cream and soft pink horizontal stripes
+  const stripeHeight = 64;
+  for (let y = 0; y < 512; y += stripeHeight) {
+    const isPink = (y / stripeHeight) % 2 === 0;
+    const grad = ctx.createLinearGradient(0, y, 512, y);
+    if (isPink) {
+      grad.addColorStop(0, '#f472b6');
+      grad.addColorStop(0.08, '#f9a8d4');
+      grad.addColorStop(0.5, '#fbcfe8');
+      grad.addColorStop(0.92, '#f9a8d4');
+      grad.addColorStop(1, '#f472b6');
+    } else {
+      grad.addColorStop(0, '#fde6c8');
+      grad.addColorStop(0.08, '#fff5e6');
+      grad.addColorStop(0.5, '#fffaf0');
+      grad.addColorStop(0.92, '#fff5e6');
+      grad.addColorStop(1, '#fde6c8');
+    }
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, y, 512, stripeHeight);
   }
 
-  // Terrazzo color flecks
-  for (let i = 0; i < 200; i++) {
-    const fx = 36 + Math.abs((Math.sin(i * 19.7) * 43758.5) % 1) * 440;
-    const fy = Math.abs((Math.sin(i * 73.1) * 43758.5) % 1) * 512;
-    ctx.fillStyle =
-      i % 3 === 0
-        ? 'rgba(249, 115, 22, 0.08)'
-        : i % 3 === 1
-          ? 'rgba(56, 189, 248, 0.08)'
-          : 'rgba(250, 204, 21, 0.1)';
-    ctx.beginPath();
-    ctx.arc(fx, fy, 1.5 + (i % 3), 0, Math.PI * 2);
-    ctx.fill();
+  // Subtle glossy border between stripes for crisp perspective depth
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.35)';
+  for (let y = 0; y < 512; y += stripeHeight) {
+    ctx.fillRect(28, y, 456, 3);
   }
 
-  // Vibrant candy-striped racing curbs
-  ctx.fillStyle = '#ef4444';
-  ctx.fillRect(0, 0, 30, 512);
-  ctx.fillRect(482, 0, 30, 512);
-
+  // Clean crisp white & rose-pink raised edge curbs so track edges stand out against the blue ocean
   ctx.fillStyle = '#ffffff';
-  for (let y = 0; y < 512; y += 64) {
-    ctx.fillRect(4, y + 6, 22, 30);
-    ctx.fillRect(486, y + 6, 22, 30);
+  ctx.fillRect(0, 0, 26, 512);
+  ctx.fillRect(486, 0, 26, 512);
+
+  ctx.fillStyle = '#ec4899';
+  for (let y = 0; y < 512; y += 128) {
+    ctx.fillRect(0, y, 22, 64);
+    ctx.fillRect(490, y, 22, 64);
   }
 
-  // Crisp inner orange pinstripe
-  ctx.fillStyle = '#f97316';
-  ctx.fillRect(30, 0, 6, 512);
-  ctx.fillRect(476, 0, 6, 512);
+  // Crisp inner pink trim line
+  ctx.fillStyle = '#f472b6';
+  ctx.fillRect(26, 0, 6, 512);
+  ctx.fillRect(480, 0, 6, 512);
 
-  // Dashed lane guides
+  // Subtle dashed lane guides so left/center/right lanes remain effortlessly readable
   const lane1 = 512 / 3;
   const lane2 = (512 / 3) * 2;
-  ctx.fillStyle = 'rgba(249, 115, 22, 0.32)';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.52)';
   for (let y = 14; y < 512; y += 64) {
     ctx.beginPath();
-    ctx.roundRect(lane1 - 3.5, y, 7, 36, 3.5);
+    ctx.roundRect(lane1 - 3, y, 6, 34, 3);
     ctx.fill();
     ctx.beginPath();
-    ctx.roundRect(lane2 - 3.5, y, 7, 36, 3.5);
+    ctx.roundRect(lane2 - 3, y, 6, 34, 3);
     ctx.fill();
-  }
-
-  // Forward runner chevrons
-  ctx.strokeStyle = 'rgba(245, 158, 11, 0.22)';
-  ctx.lineWidth = 7;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  for (const cx of [lane1 / 2 + 12, 256, lane2 + (512 - lane2) / 2 - 12]) {
-    for (let y = 88; y < 512; y += 256) {
-      ctx.beginPath();
-      ctx.moveTo(cx - 22, y + 16);
-      ctx.lineTo(cx, y);
-      ctx.lineTo(cx + 22, y + 16);
-      ctx.stroke();
-    }
   }
 
   return configureColorTexture(canvas, anisotropy, 1, 24);
+}
+
+export function createOceanTexture(anisotropy: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d')!;
+
+  const grad = ctx.createLinearGradient(0, 0, 512, 512);
+  grad.addColorStop(0, '#0284c7');
+  grad.addColorStop(0.5, '#0ea5e9');
+  grad.addColorStop(1, '#0284c7');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Soft stylized ocean wave bands and sun sparkles
+  for (let i = 0; i < 110; i++) {
+    const wx = Math.abs((Math.sin(i * 17.3) * 43758.5) % 1) * 512;
+    const wy = Math.abs((Math.sin(i * 53.7) * 43758.5) % 1) * 512;
+    const len = 28 + (i % 4) * 18;
+    ctx.strokeStyle =
+      i % 3 === 0 ? 'rgba(186, 230, 253, 0.34)' : 'rgba(56, 189, 248, 0.28)';
+    ctx.lineWidth = 3 + (i % 3);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(wx, wy);
+    ctx.quadraticCurveTo(wx + len * 0.5, wy - 6, wx + len, wy);
+    ctx.stroke();
+  }
+
+  for (let i = 0; i < 45; i++) {
+    const sx = Math.abs((Math.sin(i * 91.1) * 43758.5) % 1) * 512;
+    const sy = Math.abs((Math.sin(i * 37.9) * 43758.5) % 1) * 512;
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.32)';
+    ctx.beginPath();
+    ctx.arc(sx, sy, 2.2 + (i % 2), 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  return configureColorTexture(canvas, anisotropy, 26, 40);
 }
 
 export function createSidewalkTexture(anisotropy: number): THREE.CanvasTexture {
@@ -416,27 +430,29 @@ export function createBriocheCrustMaps(anisotropy: number): {
   bCanvas.height = 256;
   const bCtx = bCanvas.getContext('2d')!;
 
-  const grad = ctx.createRadialGradient(128, 128, 18, 128, 128, 148);
-  grad.addColorStop(0, '#b45309');
-  grad.addColorStop(0.5, '#d97706');
-  grad.addColorStop(0.82, '#f59e0b');
-  grad.addColorStop(1, '#fde68a');
+  // Smooth warm caramel-orange toasted loaf crust matching the reference sandwich
+  const grad = ctx.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0, '#f08c24');
+  grad.addColorStop(0.38, '#df7114');
+  grad.addColorStop(0.75, '#ce600c');
+  grad.addColorStop(1, '#ba5008');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 256, 256);
 
-  bCtx.fillStyle = '#a8a8a8';
+  bCtx.fillStyle = '#c4c4c4';
   bCtx.fillRect(0, 0, 256, 256);
 
-  for (let i = 0; i < 360; i++) {
+  // Very subtle silky micro-sheen without blotchy dark spots
+  for (let i = 0; i < 160; i++) {
     const px = Math.abs((Math.sin(i * 19.3) * 43758.5) % 1) * 256;
     const py = Math.abs((Math.sin(i * 41.7) * 43758.5) % 1) * 256;
-    const r = 1.4 + (i % 3);
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(130, 55, 8, 0.16)' : 'rgba(255, 238, 195, 0.24)';
+    const r = 1.0 + (i % 2) * 0.8;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255, 214, 153, 0.08)' : 'rgba(180, 75, 10, 0.06)';
     ctx.beginPath();
     ctx.arc(px, py, r, 0, Math.PI * 2);
     ctx.fill();
 
-    bCtx.fillStyle = i % 2 === 0 ? '#727272' : '#dedede';
+    bCtx.fillStyle = i % 2 === 0 ? '#bcbcbc' : '#cccccc';
     bCtx.beginPath();
     bCtx.arc(px, py, r, 0, Math.PI * 2);
     bCtx.fill();
@@ -461,21 +477,27 @@ export function createBreadCrumbMaps(anisotropy: number): {
   bumpCanvas.height = 256;
   const bCtx = bumpCanvas.getContext('2d')!;
 
-  ctx.fillStyle = '#fde6b0';
+  // Smooth, soft creamy ivory-butter bread face matching the reference sandwich
+  const grad = ctx.createRadialGradient(128, 128, 18, 128, 128, 145);
+  grad.addColorStop(0, '#fdf2d4');
+  grad.addColorStop(0.65, '#fae6b8');
+  grad.addColorStop(1, '#f3d494');
+  ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 256, 256);
-  bCtx.fillStyle = '#d8d8d8';
+
+  bCtx.fillStyle = '#dcdcdc';
   bCtx.fillRect(0, 0, 256, 256);
 
-  for (let i = 0; i < 560; i++) {
+  for (let i = 0; i < 220; i++) {
     const px = Math.abs((Math.sin(i * 12.9898) * 43758.5453) % 1) * 256;
     const py = Math.abs((Math.sin(i * 78.233) * 43758.5453) % 1) * 256;
-    const r = 1.2 + (i % 4) * 0.95;
-    ctx.fillStyle = i % 3 === 0 ? 'rgba(198, 134, 62, 0.3)' : 'rgba(255, 250, 232, 0.5)';
+    const r = 0.8 + (i % 3) * 0.45;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(232, 182, 108, 0.10)' : 'rgba(255, 252, 240, 0.18)';
     ctx.beginPath();
     ctx.arc(px, py, r, 0, Math.PI * 2);
     ctx.fill();
 
-    bCtx.fillStyle = i % 3 === 0 ? '#505050' : '#ffffff';
+    bCtx.fillStyle = i % 2 === 0 ? '#cfcfcf' : '#e8e8e8';
     bCtx.beginPath();
     bCtx.arc(px, py, r, 0, Math.PI * 2);
     bCtx.fill();
@@ -653,33 +675,33 @@ export function createLettuceTexture(anisotropy: number): {
   bCanvas.height = 256;
   const bCtx = bCanvas.getContext('2d')!;
 
-  const grad = ctx.createRadialGradient(128, 128, 10, 128, 128, 130);
-  grad.addColorStop(0, '#ecfccb');
-  grad.addColorStop(0.32, '#4ade80');
-  grad.addColorStop(0.8, '#22c55e');
-  grad.addColorStop(1, '#15803d');
+  const grad = ctx.createRadialGradient(128, 128, 12, 128, 128, 132);
+  grad.addColorStop(0, '#bef264');
+  grad.addColorStop(0.35, '#84cc16');
+  grad.addColorStop(0.8, '#65c414');
+  grad.addColorStop(1, '#4d9e0f');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 256, 256);
 
-  bCtx.fillStyle = '#808080';
+  bCtx.fillStyle = '#909090';
   bCtx.fillRect(0, 0, 256, 256);
 
-  for (let i = 0; i < 14; i++) {
-    const a = (i / 14) * Math.PI * 2;
-    ctx.strokeStyle = 'rgba(236, 253, 245, 0.72)';
-    ctx.lineWidth = 4;
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    ctx.strokeStyle = 'rgba(236, 252, 203, 0.42)';
+    ctx.lineWidth = 3.5;
     ctx.beginPath();
     ctx.moveTo(128, 128);
     ctx.quadraticCurveTo(
-      128 + Math.cos(a + 0.25) * 70,
-      128 + Math.sin(a + 0.25) * 70,
+      128 + Math.cos(a + 0.22) * 68,
+      128 + Math.sin(a + 0.22) * 68,
       128 + Math.cos(a) * 124,
       128 + Math.sin(a) * 124,
     );
     ctx.stroke();
 
-    bCtx.strokeStyle = '#ebebeb';
-    bCtx.lineWidth = 4.5;
+    bCtx.strokeStyle = '#d6d6d6';
+    bCtx.lineWidth = 3.5;
     bCtx.beginPath();
     bCtx.moveTo(128, 128);
     bCtx.lineTo(128 + Math.cos(a) * 124, 128 + Math.sin(a) * 124);
@@ -1116,12 +1138,15 @@ export function createContactShadowTexture(): THREE.CanvasTexture {
 export interface MaterialPalette {
   trackMat: THREE.MeshStandardMaterial;
   trackTrimMat: THREE.MeshStandardMaterial;
+  oceanMat: THREE.MeshPhysicalMaterial;
+  oceanTex: THREE.CanvasTexture;
   sidewalkMat: THREE.MeshStandardMaterial;
   grassMat: THREE.MeshStandardMaterial;
   finishMat: THREE.MeshStandardMaterial;
   hazardMat: THREE.MeshStandardMaterial;
   barrierMat: THREE.MeshStandardMaterial;
   brickWallMat: THREE.MeshStandardMaterial;
+  spilledSauceMat: THREE.MeshPhysicalMaterial;
   chromeMat: THREE.MeshPhysicalMaterial;
   woodPlatterMat: THREE.MeshPhysicalMaterial;
   flameOuterMat: THREE.MeshBasicMaterial;
@@ -1143,7 +1168,7 @@ export interface MaterialPalette {
   cucumberSliceMat: THREE.MeshPhysicalMaterial;
   lettuceMat: THREE.MeshPhysicalMaterial;
   chickenMat: THREE.MeshStandardMaterial;
-  pattyMat: THREE.MeshStandardMaterial;
+  pattyMat: THREE.MeshPhysicalMaterial;
   sausageMat: THREE.MeshPhysicalMaterial;
   baconMat: THREE.MeshPhysicalMaterial;
   pickleOuterMat: THREE.MeshPhysicalMaterial;
@@ -1169,6 +1194,7 @@ export interface MaterialPalette {
 export function createMaterialPalette(anisotropy: number): MaterialPalette {
   const textures: THREE.Texture[] = [];
   const trackTex = createTrackTexture(anisotropy);
+  const oceanTex = createOceanTexture(anisotropy);
   const sidewalkTex = createSidewalkTexture(anisotropy);
   const grassTex = createGrassTexture(anisotropy);
   const finishTex = createFinishCheckerTexture(anisotropy);
@@ -1195,6 +1221,7 @@ export function createMaterialPalette(anisotropy: number): MaterialPalette {
 
   textures.push(
     trackTex,
+    oceanTex,
     sidewalkTex,
     grassTex,
     finishTex,
@@ -1232,13 +1259,21 @@ export function createMaterialPalette(anisotropy: number): MaterialPalette {
 
   const trackMat = new THREE.MeshStandardMaterial({
     map: trackTex,
-    roughness: 0.28,
-    metalness: 0.05,
+    roughness: 0.24,
+    metalness: 0.04,
   });
   const trackTrimMat = new THREE.MeshStandardMaterial({
-    color: 0xf97316,
-    roughness: 0.32,
-    metalness: 0.14,
+    color: 0xf472b6,
+    roughness: 0.28,
+    metalness: 0.1,
+  });
+  const oceanMat = new THREE.MeshPhysicalMaterial({
+    map: oceanTex,
+    color: 0x38bdf8,
+    roughness: 0.16,
+    metalness: 0.08,
+    clearcoat: 0.85,
+    clearcoatRoughness: 0.12,
   });
   const sidewalkMat = new THREE.MeshStandardMaterial({ map: sidewalkTex, roughness: 0.72 });
   const grassMat = new THREE.MeshStandardMaterial({ map: grassTex, roughness: 0.88 });
@@ -1246,6 +1281,14 @@ export function createMaterialPalette(anisotropy: number): MaterialPalette {
   const hazardMat = new THREE.MeshStandardMaterial({ map: hazardTex, roughness: 0.42, metalness: 0.12 });
   const barrierMat = new THREE.MeshStandardMaterial({ map: barrierTex, roughness: 0.34, metalness: 0.12 });
   const brickWallMat = new THREE.MeshStandardMaterial({ map: brickTex, roughness: 0.75 });
+  const spilledSauceMat = new THREE.MeshPhysicalMaterial({
+    color: 0x5c0d0d,
+    emissive: 0x2b0505,
+    emissiveIntensity: 0.28,
+    roughness: 0.1,
+    clearcoat: 0.96,
+    clearcoatRoughness: 0.06,
+  });
   const chromeMat = new THREE.MeshPhysicalMaterial({
     color: 0xe2e8f0,
     roughness: 0.12,
@@ -1274,51 +1317,58 @@ export function createMaterialPalette(anisotropy: number): MaterialPalette {
     map: irisTex,
     roughness: 0.12,
     metalness: 0.05,
+    fog: false,
   });
   const humanLipMat = new THREE.MeshPhysicalMaterial({
-    color: 0xe17b72,
-    roughness: 0.34,
-    clearcoat: 0.38,
-    clearcoatRoughness: 0.35,
+    color: 0xf472b6,
+    roughness: 0.28,
+    clearcoat: 0.46,
+    clearcoatRoughness: 0.28,
+    fog: false,
   });
   const humanTongueMat = new THREE.MeshPhysicalMaterial({
     color: 0xf43f5e,
     roughness: 0.22,
     clearcoat: 0.78,
     clearcoatRoughness: 0.18,
+    fog: false,
   });
   const humanInnerMouthMat = new THREE.MeshStandardMaterial({
-    color: 0x580c12,
-    roughness: 0.85,
+    color: 0x1a0308,
+    roughness: 0.94,
     side: THREE.DoubleSide,
+    fog: false,
   });
   const humanTeethMat = new THREE.MeshPhysicalMaterial({
     color: 0xfffdf9,
     roughness: 0.14,
     clearcoat: 0.72,
     clearcoatRoughness: 0.12,
+    fog: false,
   });
 
   const breadCrustMat = new THREE.MeshPhysicalMaterial({
     map: crustMaps.map,
     bumpMap: crustMaps.bumpMap,
-    bumpScale: 0.026,
-    roughness: 0.42,
-    clearcoat: 0.62,
-    clearcoatRoughness: 0.24,
+    bumpScale: 0.008,
+    roughness: 0.28,
+    clearcoat: 0.56,
+    clearcoatRoughness: 0.26,
+    sheen: 0.24,
+    sheenColor: new THREE.Color(0xfef3c7),
   });
   const breadCrumbMat = new THREE.MeshStandardMaterial({
     map: crumbMaps.map,
     bumpMap: crumbMaps.bumpMap,
-    bumpScale: 0.032,
-    roughness: 0.88,
+    bumpScale: 0.01,
+    roughness: 0.72,
   });
-  const sesameMat = new THREE.MeshStandardMaterial({ color: 0xfff8dc, roughness: 0.28 });
+  const sesameMat = new THREE.MeshStandardMaterial({ color: 0xfffbeb, roughness: 0.24 });
 
   const cheeseMat = new THREE.MeshPhysicalMaterial({
     map: cheeseMaps.map,
     bumpMap: cheeseMaps.bumpMap,
-    bumpScale: 0.015,
+    bumpScale: 0.008,
     roughness: 0.16,
     clearcoat: 0.92,
     clearcoatRoughness: 0.1,
@@ -1332,14 +1382,19 @@ export function createMaterialPalette(anisotropy: number): MaterialPalette {
     clearcoat: 1.0,
   });
 
-  const tomatoOuterMat = new THREE.MeshPhysicalMaterial({ color: 0xdc2626, roughness: 0.1, clearcoat: 0.96 });
+  const tomatoOuterMat = new THREE.MeshPhysicalMaterial({
+    color: 0xef2818,
+    roughness: 0.12,
+    clearcoat: 0.92,
+    clearcoatRoughness: 0.1,
+  });
   const tomatoSliceMat = new THREE.MeshPhysicalMaterial({
     map: tomatoMaps.map,
     bumpMap: tomatoMaps.bumpMap,
-    bumpScale: 0.025,
-    roughness: 0.08,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.06,
+    bumpScale: 0.015,
+    roughness: 0.1,
+    clearcoat: 0.96,
+    clearcoatRoughness: 0.08,
   });
   const onionMat = new THREE.MeshPhysicalMaterial({
     map: onionTex,
@@ -1358,11 +1413,12 @@ export function createMaterialPalette(anisotropy: number): MaterialPalette {
   const lettuceMat = new THREE.MeshPhysicalMaterial({
     map: lettuceMaps.map,
     bumpMap: lettuceMaps.bumpMap,
-    bumpScale: 0.03,
-    roughness: 0.26,
-    clearcoat: 0.58,
-    sheen: 0.4,
-    sheenColor: new THREE.Color(0xbbf7d0),
+    bumpScale: 0.012,
+    roughness: 0.24,
+    clearcoat: 0.64,
+    clearcoatRoughness: 0.18,
+    sheen: 0.35,
+    sheenColor: new THREE.Color(0xd9f99d),
     side: THREE.DoubleSide,
   });
   const chickenMat = new THREE.MeshStandardMaterial({
@@ -1371,11 +1427,13 @@ export function createMaterialPalette(anisotropy: number): MaterialPalette {
     bumpScale: 0.044,
     roughness: 0.45,
   });
-  const pattyMat = new THREE.MeshStandardMaterial({
+  const pattyMat = new THREE.MeshPhysicalMaterial({
     map: pattyMaps.map,
     bumpMap: pattyMaps.bumpMap,
-    bumpScale: 0.046,
-    roughness: 0.6,
+    bumpScale: 0.048,
+    roughness: 0.44,
+    clearcoat: 0.38,
+    clearcoatRoughness: 0.24,
   });
   const sausageMat = new THREE.MeshPhysicalMaterial({
     map: sausageMaps.map,
@@ -1467,8 +1525,8 @@ export function createMaterialPalette(anisotropy: number): MaterialPalette {
   });
 
   const materials: THREE.Material[] = [
-    trackMat, trackTrimMat, sidewalkMat, grassMat, finishMat, hazardMat, barrierMat, brickWallMat, chromeMat,
-    woodPlatterMat, flameOuterMat, flameCoreMat,
+    trackMat, trackTrimMat, oceanMat, sidewalkMat, grassMat, finishMat, hazardMat, barrierMat, brickWallMat,
+    spilledSauceMat, chromeMat, woodPlatterMat, flameOuterMat, flameCoreMat,
     humanIrisMat, humanLipMat, humanTongueMat, humanInnerMouthMat, humanTeethMat,
     breadCrustMat, breadCrumbMat, sesameMat, cheeseMat, goldenCheeseMat, tomatoOuterMat, tomatoSliceMat,
     onionMat, cucumberOuterMat, cucumberSliceMat, lettuceMat, chickenMat, pattyMat, sausageMat, baconMat,
@@ -1478,8 +1536,8 @@ export function createMaterialPalette(anisotropy: number): MaterialPalette {
   ];
 
   return {
-    trackMat, trackTrimMat, sidewalkMat, grassMat, finishMat, hazardMat, barrierMat, brickWallMat, chromeMat,
-    woodPlatterMat, flameOuterMat, flameCoreMat,
+    trackMat, trackTrimMat, oceanMat, oceanTex, sidewalkMat, grassMat, finishMat, hazardMat, barrierMat,
+    brickWallMat, spilledSauceMat, chromeMat, woodPlatterMat, flameOuterMat, flameCoreMat,
     humanIrisMat, humanLipMat, humanTongueMat, humanInnerMouthMat, humanTeethMat,
     breadCrustMat, breadCrumbMat, sesameMat, cheeseMat, goldenCheeseMat, tomatoOuterMat, tomatoSliceMat,
     onionMat, cucumberOuterMat, cucumberSliceMat, lettuceMat, chickenMat, pattyMat, sausageMat, baconMat,

@@ -12,35 +12,33 @@ import {
   createChoiceGate,
   createCloudCluster,
   createCollectibleProp,
-  createFestiveArch,
   createFinishStation,
-  createFoodDecorProp,
-  createHorizonHills,
   createIngredientModel,
   createMenuPlatter,
   createObstacleModel,
-  createRestaurantBuilding,
   createSideBarrierSegment,
-  createSidewalkLamp,
-  createStylizedTree,
   createTopBread,
   createTrackPillar,
 } from './models';
 import { computeAiDecision } from './aiController';
+import { setIngredientIcon } from './iconCache';
 import { getLevelConfig } from './levels';
 import { loadSaveData, writeSaveData } from './save';
 import { SoundManager } from './sound';
+import { VoiceManager } from './voice';
 import {
   CustomerReactionType,
   GameMode,
   GameStatus,
   GateOption,
   GraphicsQuality,
+  HappinessRating,
   HudSnapshot,
   INGREDIENT_CATALOG,
   IngredientType,
   LevelCompletionSummary,
   LevelConfig,
+  LiveCustomerMood,
   MissionSnapshot,
   MissionTargetStatus,
   ObstacleType,
@@ -86,6 +84,8 @@ interface ObstacleEntity {
   width: number;
   mesh: THREE.Group;
   hit: boolean;
+  avoidedReacted?: boolean;
+  warned?: boolean;
   moveAmp: number;
   moveSpeed: number;
   phase: number;
@@ -129,6 +129,13 @@ interface PickupRingEntity {
   maxScale: number;
 }
 
+interface FlyingIngredientEntity {
+  mesh: THREE.Group;
+  startPos: THREE.Vector3;
+  elapsed: number;
+  duration: number;
+}
+
 interface FloatingWord {
   text: string;
   tone: 'good' | 'bad' | 'gate' | 'special';
@@ -156,6 +163,9 @@ const _tmpCamPos = new THREE.Vector3();
 const _tmpCamLook = new THREE.Vector3();
 const _tmpBurstPos = new THREE.Vector3();
 const _tmpMouthPos = new THREE.Vector3();
+const _tmpBubbleAnchorWorld = new THREE.Vector3();
+const _tmpThoughtAnchorWorld = new THREE.Vector3();
+const _tmpProjected = new THREE.Vector3();
 
 export class SandwichEngine {
   private container: HTMLElement;
@@ -166,6 +176,7 @@ export class SandwichEngine {
   private skyTex: THREE.CanvasTexture;
   private envRT: THREE.WebGLRenderTarget | null = null;
   private sound: SoundManager;
+  private voice = new VoiceManager();
   private onHudUpdate: (hud: HudSnapshot) => void;
 
   private isSoftwareGl = false;
@@ -199,20 +210,45 @@ export class SandwichEngine {
   // Game State
   private status: GameStatus = 'menu';
   private mode: GameMode = 'auto';
+  private musicEnabled = true;
+  private sfxEnabled = true;
+  private masterVolume = 0.85;
   private graphicsQuality: GraphicsQuality = 'high';
+  private hugeSurprisedTriggered = false;
+  private laneWhooshCooldown = 0;
+  private obstacleWarningCooldown = 0;
+  private manualMoveDir: -1 | 0 | 1 = 0;
+  private lastManualLane = 1;
   private level = 1;
   private levelConfig: LevelConfig = getLevelConfig(1);
   private score = 0;
   private highScore = 0;
   private totalCoins = 0;
   private qualityPercent = 80;
+  private happiness = 65;
   private goodCount = 0;
   private specialCount = 0;
   private badCount = 0;
+  private wrongCount = 0;
   private spicyCount = 0;
   private obstaclesHit = 0;
   private elapsedRunSec = 0;
   private missionIntroRemaining = 0;
+  private introActive = false;
+  private introSpeakingNow = false;
+  private midRunVoiceActive = false;
+  private spokenWordIndex = 0;
+  private speechBubbleText: string | null = null;
+  private speechBubbleKey = 0;
+  private mouthScreenPos: { xPct: number; yPct: number } | null = null;
+  private thoughtScreenPos: { xPct: number; yPct: number } | null = null;
+  private liveReactionText: string | null = null;
+  private liveReactionMood: LiveCustomerMood = 'idle';
+  private liveReactionTimer = 0;
+  private activeRequestIndex = 0;
+  private activeRequestKey = 0;
+  private requestTransitionTimer = 0;
+  private timeLimitRemaining: number | null = null;
   private missionCollectedCounts = new Map<IngredientType, number>();
   private aiCommittedLane = 1;
   private aiCommitTimer = 0;
@@ -255,6 +291,7 @@ export class SandwichEngine {
   private topBreadY = BASE_SLICE_HEIGHT;
   private topBreadBounce = 0;
   private topBreadBounceVel = 0;
+  private topBreadDropOffset = 0;
   private playerVelX = 0;
   private prevPlayerX = 0;
   private stackSquash = 0;
@@ -268,6 +305,7 @@ export class SandwichEngine {
   private boostPads: BoostPadEntity[] = [];
   private particles: ParticleEntity[] = [];
   private pickupRings: PickupRingEntity[] = [];
+  private flyingIngredients: FlyingIngredientEntity[] = [];
   private clouds: THREE.Group[] = [];
   private animatedProps: THREE.Object3D[] = [];
   private sharedMaterials: Set<THREE.Material>;
@@ -310,9 +348,14 @@ export class SandwichEngine {
     const save = loadSaveData();
     this.highScore = save.highestScore;
     this.totalCoins = save.totalCoins;
-    this.mode = save.preferredMode;
+    this.mode = save.preferredMode === 'manual' ? 'manual' : 'auto';
     this.graphicsQuality = save.graphicsQuality ?? 'high';
-    this.sound.setMuted(!save.soundEnabled);
+    this.musicEnabled = save.musicEnabled ?? save.soundEnabled ?? true;
+    this.sfxEnabled = save.sfxEnabled ?? save.soundEnabled ?? true;
+    this.masterVolume = save.masterVolume ?? 0.85;
+    this.sound.setMusicEnabled(this.musicEnabled);
+    this.sound.setSfxEnabled(this.sfxEnabled);
+    this.sound.setMasterVolume(this.masterVolume);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -353,6 +396,7 @@ export class SandwichEngine {
     this.sharedMaterials = new Set<THREE.Material>([
       this.palette.trackMat,
       this.palette.trackTrimMat,
+      this.palette.oceanMat,
       this.palette.sidewalkMat,
       this.palette.grassMat,
       this.palette.finishMat,
@@ -392,6 +436,7 @@ export class SandwichEngine {
       this.palette.truffleMat,
       this.palette.rottenMat,
       this.palette.moldPurpleMat,
+      this.palette.spilledSauceMat,
       this.palette.garbageMat,
       this.palette.dirtyMat,
       this.palette.bootMat,
@@ -405,7 +450,7 @@ export class SandwichEngine {
     const initAtmo = getLevelAtmosphere(1);
     this.skyTex = createSkyGradientTexture(initAtmo);
     this.scene.background = this.skyTex;
-    this.scene.fog = new THREE.Fog(initAtmo.fogHex, 46, 155);
+    this.scene.fog = new THREE.Fog(initAtmo.fogHex, 190, 640);
 
     // Studio RoomEnvironment IBL reflections for glossy food clearcoats, chrome & golden cheese
     const pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -416,7 +461,7 @@ export class SandwichEngine {
     roomEnv.dispose();
     pmrem.dispose();
 
-    this.camera = new THREE.PerspectiveCamera(53, w / h, 0.1, 260);
+    this.camera = new THREE.PerspectiveCamera(50, w / h, 0.1, 820);
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camLook);
 
@@ -496,6 +541,9 @@ export class SandwichEngine {
     this.resizeObserver.observe(this.container);
     this.bindEvents();
 
+    // Pre-render 3D food icons from actual Three.js ingredient models for the thought cloud
+    this.renderIngredientIcons3D();
+
     // Load menu showcase course + preview sandwich
     this.buildCourse(1, true);
     if (!this.isSoftwareGl) {
@@ -505,6 +553,127 @@ export class SandwichEngine {
 
     this.lastTime = performance.now();
     this.scheduleNextTick();
+  }
+
+  private renderIngredientIcons3D(): void {
+    try {
+      const size = 128;
+      const rt = new THREE.WebGLRenderTarget(size, size, {
+        format: THREE.RGBAFormat,
+        type: THREE.UnsignedByteType,
+        depthBuffer: true,
+        stencilBuffer: false,
+      });
+      const iconScene = new THREE.Scene();
+      if (this.envRT) {
+        iconScene.environment = this.envRT.texture;
+        iconScene.environmentIntensity = 0.88;
+      }
+      const hemi = new THREE.HemisphereLight(0xffffff, 0xffedd5, 1.35);
+      const key = new THREE.DirectionalLight(0xfffbeb, 2.25);
+      key.position.set(2.4, 3.8, 3.2);
+      const rim = new THREE.DirectionalLight(0xe0f2fe, 0.95);
+      rim.position.set(-2.4, 1.8, -2.2);
+      iconScene.add(hemi, key, rim);
+
+      const iconCam = new THREE.PerspectiveCamera(32, 1, 0.1, 20);
+      iconCam.position.set(0.32, 1.32, 1.82);
+      iconCam.lookAt(0, 0.02, 0);
+      iconCam.updateProjectionMatrix();
+
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        rt.dispose();
+        return;
+      }
+      const imgData = ctx.createImageData(size, size);
+      const rawBuf = new Uint8Array(size * size * 4);
+      const srgbLut = new Uint8Array(256);
+      for (let i = 0; i < 256; i++) {
+        const lin = i / 255;
+        const srgb = lin <= 0.0031308 ? lin * 12.92 : 1.055 * Math.pow(lin, 1 / 2.4) - 0.055;
+        srgbLut[i] = clamp(Math.round(srgb * 255), 0, 255);
+      }
+
+      const prevTarget = this.renderer.getRenderTarget();
+      const prevClear = new THREE.Color();
+      this.renderer.getClearColor(prevClear);
+      const prevAlpha = this.renderer.getClearAlpha();
+
+      const box = new THREE.Box3();
+      const center = new THREE.Vector3();
+      const boxSize = new THREE.Vector3();
+
+      const types: IngredientType[] = [
+        'cheese',
+        'lettuce',
+        'tomato',
+        'onion',
+        'cucumber',
+        'egg',
+        'chicken',
+        'bacon',
+        'patty',
+        'sausage',
+        'pickle',
+        'bread',
+        'chilli',
+        'hotsauce',
+        'goldencheese',
+        'truffle',
+      ];
+
+      this.renderer.setRenderTarget(rt);
+      this.renderer.setClearColor(0x000000, 0);
+
+      for (const type of types) {
+        const model = createIngredientModel(type, this.palette);
+        box.setFromObject(model);
+        box.getCenter(center);
+        box.getSize(boxSize);
+        const maxDim = Math.max(boxSize.x, boxSize.y, boxSize.z, 0.1);
+        const scale = 1.06 / maxDim;
+        model.position.set(-center.x, -center.y, -center.z);
+        const holder = new THREE.Group();
+        holder.scale.setScalar(scale);
+        holder.add(model);
+
+        iconScene.add(holder);
+        this.renderer.clear(true, true, false);
+        this.renderer.render(iconScene, iconCam);
+        this.renderer.readRenderTargetPixels(rt, 0, 0, size, size, rawBuf);
+
+        const dst = imgData.data;
+        for (let y = 0; y < size; y++) {
+          const srcRow = (size - 1 - y) * size * 4;
+          const dstRow = y * size * 4;
+          for (let x = 0; x < size * 4; x += 4) {
+            dst[dstRow + x] = srgbLut[rawBuf[srcRow + x]];
+            dst[dstRow + x + 1] = srgbLut[rawBuf[srcRow + x + 1]];
+            dst[dstRow + x + 2] = srgbLut[rawBuf[srcRow + x + 2]];
+            dst[dstRow + x + 3] = rawBuf[srcRow + x + 3];
+          }
+        }
+        ctx.putImageData(imgData, 0, 0);
+        setIngredientIcon(type, canvas.toDataURL('image/png'));
+
+        iconScene.remove(holder);
+        model.traverse((obj) => {
+          if ((obj as THREE.Mesh).isMesh) {
+            (obj as THREE.Mesh).geometry.dispose();
+          }
+        });
+      }
+
+      this.renderer.setRenderTarget(prevTarget);
+      this.renderer.setClearColor(prevClear, prevAlpha);
+      rt.dispose();
+    } catch {
+      // SVG fallback inside IngredientPicture handles any software readback error.
+    }
   }
 
   private scheduleNextTick(): void {
@@ -559,14 +728,29 @@ export class SandwichEngine {
 
   private onKeyDown = (e: KeyboardEvent) => {
     this.keys.add(e.code);
-    if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') {
-      if (this.status === 'playing' && !this.finishingActive && this.mode === 'manual') {
-        this.tryJump();
-      }
-    }
     if (e.code === 'Escape') {
       if (this.status === 'playing') this.pauseGame();
       else if (this.status === 'paused') this.resumeGame();
+      return;
+    }
+    if (
+      this.mode === 'manual' &&
+      this.status === 'playing' &&
+      this.missionIntroRemaining <= 0 &&
+      !this.finishingActive
+    ) {
+      if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') {
+        e.preventDefault();
+        this.sound.unlock();
+        this.tryJump();
+      } else if (
+        e.code === 'ArrowLeft' ||
+        e.code === 'ArrowRight' ||
+        e.code === 'KeyA' ||
+        e.code === 'KeyD'
+      ) {
+        this.sound.unlock();
+      }
     }
   };
 
@@ -576,31 +760,32 @@ export class SandwichEngine {
 
   private onPointerDown = (e: PointerEvent) => {
     this.sound.unlock();
-    if (this.status !== 'playing' || this.finishingActive || this.mode !== 'manual') return;
-    this.pointerDown = true;
-    this.lastPointerX = e.clientX;
+    if (
+      this.mode === 'manual' &&
+      this.status === 'playing' &&
+      this.missionIntroRemaining <= 0 &&
+      !this.finishingActive
+    ) {
+      this.pointerDown = true;
+      this.lastPointerX = e.clientX;
+    }
   };
 
   private onPointerMove = (e: PointerEvent) => {
-    if (this.status !== 'playing' || this.finishingActive || this.mode !== 'manual') return;
-    // Allow both mouse drag AND responsive mouse cursor movement on desktop
-    if (e.pointerType === 'mouse') {
-      if (this.pointerDown) {
-        const dx = e.clientX - this.lastPointerX;
-        this.lastPointerX = e.clientX;
-        const w = Math.max(this.container.clientWidth, 320);
-        this.targetX = clamp(this.targetX + (dx / w) * (PLAYER_MAX_X * 3.1), -PLAYER_MAX_X, PLAYER_MAX_X);
-      } else if (this.keys.size === 0) {
-        const rect = this.renderer.domElement.getBoundingClientRect();
-        const normX = ((e.clientX - rect.left) / Math.max(rect.width, 1)) * 2 - 1;
-        this.targetX = clamp(normX * (PLAYER_MAX_X * 1.15), -PLAYER_MAX_X, PLAYER_MAX_X);
-      }
-    } else if (this.pointerDown) {
-      const dx = e.clientX - this.lastPointerX;
-      this.lastPointerX = e.clientX;
-      const w = Math.max(this.container.clientWidth, 320);
-      this.targetX = clamp(this.targetX + (dx / w) * (PLAYER_MAX_X * 3.4), -PLAYER_MAX_X, PLAYER_MAX_X);
+    if (
+      !this.pointerDown ||
+      this.mode !== 'manual' ||
+      this.status !== 'playing' ||
+      this.missionIntroRemaining > 0 ||
+      this.finishingActive
+    ) {
+      return;
     }
+    const dx = e.clientX - this.lastPointerX;
+    this.lastPointerX = e.clientX;
+    const w = Math.max(this.container.clientWidth, 320);
+    const sensitivity = (TRACK_WIDTH * 1.15) / w;
+    this.targetX = clamp(this.targetX + dx * sensitivity, -PLAYER_MAX_X, PLAYER_MAX_X);
   };
 
   private onPointerUp = () => {
@@ -609,41 +794,36 @@ export class SandwichEngine {
 
   private onTouchStart = (e: TouchEvent) => {
     this.sound.unlock();
-    if (
-      this.status === 'playing' &&
-      !this.finishingActive &&
-      this.mode === 'manual' &&
-      e.touches.length > 0
-    ) {
-      e.preventDefault();
-      this.touchStartX = e.touches[0].clientX;
-      this.touchStartY = e.touches[0].clientY;
-    }
+    if (e.touches.length === 0) return;
+    const t = e.touches[0];
+    this.touchStartX = t.clientX;
+    this.touchStartY = t.clientY;
   };
 
   private onTouchMove = (e: TouchEvent) => {
     if (
-      this.status !== 'playing' ||
-      this.finishingActive ||
       this.mode !== 'manual' ||
+      this.status !== 'playing' ||
+      this.missionIntroRemaining > 0 ||
+      this.finishingActive ||
       e.touches.length === 0
     ) {
       return;
     }
     e.preventDefault();
-    const x = e.touches[0].clientX;
-    const y = e.touches[0].clientY;
-    const dx = x - this.touchStartX;
-    const dy = y - this.touchStartY;
-    this.touchStartX = x;
-    this.touchStartY = y;
+    const t = e.touches[0];
+    const dx = t.clientX - this.touchStartX;
+    const dy = t.clientY - this.touchStartY;
+    this.touchStartX = t.clientX;
+
+    if (dy < -42) {
+      this.tryJump();
+      this.touchStartY = t.clientY;
+    }
 
     const w = Math.max(this.container.clientWidth, 320);
-    this.targetX = clamp(this.targetX + (dx / w) * (PLAYER_MAX_X * 3.8), -PLAYER_MAX_X, PLAYER_MAX_X);
-
-    if (dy < -28) {
-      this.tryJump();
-    }
+    const sensitivity = (TRACK_WIDTH * 1.25) / w;
+    this.targetX = clamp(this.targetX + dx * sensitivity, -PLAYER_MAX_X, PLAYER_MAX_X);
   };
 
   private onContextLost = (e: Event) => {
@@ -689,14 +869,56 @@ export class SandwichEngine {
     }
   }
 
-  public setSoundEnabled(enabled: boolean): void {
-    this.sound.setMuted(!enabled);
+  public setMusicEnabled(enabled: boolean): void {
+    this.musicEnabled = enabled;
+    this.sound.setMusicEnabled(enabled);
     const save = loadSaveData();
+    save.musicEnabled = enabled;
+    save.soundEnabled = this.musicEnabled || this.sfxEnabled;
+    writeSaveData(save);
+    if (enabled && this.status === 'playing') {
+      this.sound.startMusic();
+    }
+    this.emitHud();
+  }
+
+  public setSfxEnabled(enabled: boolean): void {
+    this.sfxEnabled = enabled;
+    this.sound.setSfxEnabled(enabled);
+    const save = loadSaveData();
+    save.sfxEnabled = enabled;
+    save.soundEnabled = this.musicEnabled || this.sfxEnabled;
+    writeSaveData(save);
+    this.emitHud();
+  }
+
+  public setSoundEnabled(enabled: boolean): void {
+    this.musicEnabled = enabled;
+    this.sfxEnabled = enabled;
+    this.sound.setMusicEnabled(enabled);
+    this.sound.setSfxEnabled(enabled);
+    if (!enabled) {
+      this.voice.stop();
+    }
+    const save = loadSaveData();
+    save.musicEnabled = enabled;
+    save.sfxEnabled = enabled;
     save.soundEnabled = enabled;
     writeSaveData(save);
     if (enabled && this.status === 'playing') {
       this.sound.startMusic();
     }
+    this.emitHud();
+  }
+
+  public setMasterVolume(vol: number): void {
+    const clamped = clamp(vol, 0, 1);
+    this.masterVolume = clamped;
+    this.sound.setMasterVolume(clamped);
+    const save = loadSaveData();
+    save.masterVolume = clamped;
+    writeSaveData(save);
+    this.emitHud();
   }
 
   public playClickSound(): void {
@@ -708,6 +930,7 @@ export class SandwichEngine {
     this.mode = mode;
     this.keys.clear();
     this.pointerDown = false;
+    this.manualMoveDir = 0;
     this.aiActionLabel = mode === 'auto' ? 'Scanning track' : null;
     const save = loadSaveData();
     save.preferredMode = mode;
@@ -719,6 +942,11 @@ export class SandwichEngine {
     const next: GameMode = this.mode === 'auto' ? 'manual' : 'auto';
     this.setMode(next);
     return next;
+  }
+
+  public setManualMoveInput(dir: -1 | 0 | 1): void {
+    this.sound.unlock();
+    this.manualMoveDir = dir;
   }
 
   public setGraphicsQuality(quality: GraphicsQuality): void {
@@ -787,6 +1015,104 @@ export class SandwichEngine {
     this.emitHud();
   }
 
+  private getActiveRequestType(): IngredientType | null {
+    const reqs = this.levelConfig.missionRequirements ?? [];
+    if (this.activeRequestIndex >= reqs.length) return null;
+    return reqs[this.activeRequestIndex]?.type ?? null;
+  }
+
+  private syncSequentialRequestState(dt = 0): boolean {
+    const reqs = this.levelConfig.missionRequirements ?? [];
+    if (reqs.length === 0 || this.activeRequestIndex >= reqs.length) {
+      this.requestTransitionTimer = 0;
+      return false;
+    }
+
+    const currentReq = reqs[this.activeRequestIndex];
+    const collected = this.missionCollectedCounts.get(currentReq.type) ?? 0;
+
+    if (collected >= currentReq.required) {
+      if (this.requestTransitionTimer <= 0) {
+        this.requestTransitionTimer = 0.42;
+        return false;
+      }
+      this.requestTransitionTimer = Math.max(0, this.requestTransitionTimer - dt);
+      if (this.requestTransitionTimer <= 0) {
+        let nextIdx = this.activeRequestIndex + 1;
+        while (nextIdx < reqs.length) {
+          const nextReq = reqs[nextIdx];
+          const nextCol = this.missionCollectedCounts.get(nextReq.type) ?? 0;
+          if (nextCol < nextReq.required) break;
+          nextIdx++;
+        }
+        this.activeRequestIndex = nextIdx;
+        this.activeRequestKey += 1;
+        return true;
+      }
+    } else {
+      this.requestTransitionTimer = 0;
+    }
+    return false;
+  }
+
+  private updateMouthScreenPosition(): void {
+    if (!this.customerGroup) {
+      this.mouthScreenPos = null;
+      this.thoughtScreenPos = null;
+      return;
+    }
+    const head = this.customerGroup.getObjectByName('customerHead');
+    this.camera.updateMatrixWorld();
+
+    const bubbleAnchor =
+      head?.getObjectByName('mouthBubbleAnchor') ?? head?.getObjectByName('mouthAnchor');
+    if (bubbleAnchor) {
+      bubbleAnchor.updateWorldMatrix(true, false);
+      bubbleAnchor.getWorldPosition(_tmpBubbleAnchorWorld);
+    } else {
+      _tmpBubbleAnchorWorld.set(4.5, 5.0, -this.totalDistance - 5.5);
+    }
+    _tmpProjected.copy(_tmpBubbleAnchorWorld).project(this.camera);
+    if (_tmpProjected.z > 1 || _tmpProjected.z < -1) {
+      this.mouthScreenPos = null;
+    } else {
+      const xPct = Math.round((_tmpProjected.x * 0.5 + 0.5) * 1000) / 10;
+      const yPct = Math.round((-_tmpProjected.y * 0.5 + 0.5) * 1000) / 10;
+      this.mouthScreenPos = { xPct, yPct };
+    }
+
+    const thoughtAnchor = head?.getObjectByName('thoughtCloudAnchor');
+    if (thoughtAnchor) {
+      thoughtAnchor.updateWorldMatrix(true, false);
+      thoughtAnchor.getWorldPosition(_tmpThoughtAnchorWorld);
+      _tmpProjected.copy(_tmpThoughtAnchorWorld).project(this.camera);
+      if (_tmpProjected.z > 1 || _tmpProjected.z < -1) {
+        this.thoughtScreenPos = null;
+      } else {
+        const txPct = Math.round((_tmpProjected.x * 0.5 + 0.5) * 1000) / 10;
+        const tyPct = Math.round((-_tmpProjected.y * 0.5 + 0.5) * 1000) / 10;
+        this.thoughtScreenPos = { xPct: txPct, yPct: tyPct };
+      }
+    } else {
+      this.thoughtScreenPos = null;
+    }
+  }
+
+  public replayCustomerVoice(): void {
+    // Voice disabled strictly: customer requests are visual thought clouds only.
+  }
+
+  public skipIntroDialogue(): void {
+    this.voice.stop();
+    this.introSpeakingNow = false;
+    this.midRunVoiceActive = false;
+    this.speechBubbleText = null;
+    this.introActive = false;
+    this.liveReactionMood = 'idle';
+    this.liveReactionTimer = 0;
+    this.liveReactionText = null;
+  }
+
   public grantRewardedDoubleCoins(): number {
     if (!this.completionSummary) return 0;
     const bonus = this.completionSummary.coinsRewarded;
@@ -802,13 +1128,29 @@ export class SandwichEngine {
     return bonus;
   }
 
-  public startLevel(levelNum: number): void {
+  public startLevel(levelNum: number, modeOverride?: GameMode): void {
     this.sound.unlock();
     this.sound.playButton();
+    this.sound.stopMusic();
+    this.voice.stop();
+    if (modeOverride) {
+      this.mode = modeOverride;
+      const save = loadSaveData();
+      save.preferredMode = modeOverride;
+      writeSaveData(save);
+    }
     const validLevel = Math.max(1, Math.floor(levelNum));
     this.level = validLevel;
     this.status = 'playing';
     this.buildCourse(validLevel, false);
+    this.introActive = false;
+    this.introSpeakingNow = false;
+    this.midRunVoiceActive = false;
+    this.speechBubbleText = null;
+    this.liveReactionText = null;
+    this.liveReactionMood = 'idle';
+    this.updateMouthScreenPosition();
+    this.sound.setEnvironmentTheme(validLevel);
     this.sound.startMusic();
     this.emitHud();
   }
@@ -824,6 +1166,10 @@ export class SandwichEngine {
   public pauseGame(): void {
     if (this.status !== 'playing' || this.finishingActive) return;
     this.status = 'paused';
+    this.manualMoveDir = 0;
+    this.keys.clear();
+    this.pointerDown = false;
+    this.voice.stop();
     this.sound.stopMusic();
     this.sound.playButton();
     this.emitHud();
@@ -832,16 +1178,26 @@ export class SandwichEngine {
   public resumeGame(): void {
     if (this.status !== 'paused') return;
     this.status = 'playing';
+    this.introActive = false;
     this.sound.playButton();
     this.sound.startMusic();
     this.lastTime = performance.now();
     this.emitHud();
   }
 
+  public stopGame(): void {
+    this.returnToMenu();
+  }
+
   public returnToMenu(): void {
+    this.voice.stop();
     this.sound.stopMusic();
     this.sound.playButton();
     this.status = 'menu';
+    this.introActive = false;
+    this.manualMoveDir = 0;
+    this.keys.clear();
+    this.pointerDown = false;
     this.buildCourse(1, true);
     this.emitHud();
   }
@@ -881,6 +1237,16 @@ export class SandwichEngine {
       (r.mesh.material as THREE.Material).dispose();
     }
     this.pickupRings = [];
+
+    for (const f of this.flyingIngredients) {
+      this.scene.remove(f.mesh);
+      f.mesh.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          (obj as THREE.Mesh).geometry.dispose();
+        }
+      });
+    }
+    this.flyingIngredients = [];
 
     for (const item of this.stackedItems) {
       this.sandwichStackGroup.remove(item.mesh);
@@ -938,17 +1304,46 @@ export class SandwichEngine {
 
     this.score = 0;
     this.qualityPercent = 82;
+    this.happiness = 65;
     this.goodCount = 0;
     this.specialCount = 0;
     this.badCount = 0;
+    this.wrongCount = 0;
     this.spicyCount = 0;
     this.obstaclesHit = 0;
     this.elapsedRunSec = 0;
-    this.missionIntroRemaining = isShowcaseMenu ? 0 : 2.6;
+    this.missionIntroRemaining = isShowcaseMenu ? 0 : 2.0;
+    this.hugeSurprisedTriggered = false;
+    this.laneWhooshCooldown = 0;
+    this.obstacleWarningCooldown = 0;
+    this.manualMoveDir = 0;
+    this.lastManualLane = 1;
+    this.introActive = false;
+    this.introSpeakingNow = false;
+    this.midRunVoiceActive = false;
+    this.spokenWordIndex = 0;
+    this.speechBubbleText = null;
+    this.speechBubbleKey = 0;
+    this.mouthScreenPos = null;
+    this.thoughtScreenPos = null;
+    this.liveReactionText = null;
+    this.liveReactionMood = 'idle';
+    this.liveReactionTimer = 0;
+    this.activeRequestIndex = 0;
+    this.activeRequestKey += 1;
+    this.requestTransitionTimer = 0;
+    this.timeLimitRemaining =
+      !isShowcaseMenu && cfg.specialEvent?.type === 'speed_rush'
+        ? (cfg.specialEvent.timeLimitSec ?? 25)
+        : null;
     this.missionCollectedCounts.clear();
     this.aiCommittedLane = 1;
     this.aiCommitTimer = 0;
-    this.aiActionLabel = this.mode === 'auto' ? 'Scanning track' : null;
+    this.aiActionLabel = isShowcaseMenu
+      ? null
+      : this.mode === 'auto'
+        ? 'Checking order'
+        : null;
     this.failReason = null;
     this.completionSummary = null;
     this.banner = null;
@@ -979,10 +1374,11 @@ export class SandwichEngine {
     this.topBreadY = this.bottomBreadHeight;
     this.topBreadBounce = 0;
     this.topBreadBounceVel = 0;
+    this.topBreadDropOffset = 0;
     this.stackSquash = 0;
     this.stackSquashVel = 0;
     this.bottomBread.visible = true;
-    this.topBread.visible = true;
+    this.topBread.visible = isShowcaseMenu;
     this.topBread.position.set(0, this.topBreadY, 0);
     this.topBread.rotation.set(0, 0, 0);
     this.sandwichStackGroup.visible = true;
@@ -995,6 +1391,13 @@ export class SandwichEngine {
     this.speedTrailGroup.visible = false;
     this.blinkTimer = 2.0;
     this.blinkProgress = 0;
+
+    if (!isShowcaseMenu) {
+      this.camPos.set(0, 3.85, 8.6);
+      this.camLook.set(0, 1.4, -15.0);
+      this.camera.position.copy(this.camPos);
+      this.camera.lookAt(this.camLook);
+    }
 
     const rng = seededRand(levelNum * 9973 + 1337);
     const anisotropy = this.isSoftwareGl
@@ -1058,16 +1461,8 @@ export class SandwichEngine {
     }
     buildTrackSlab(cursorZ, -cfg.length - 12, -TRACK_WIDTH * 0.5, TRACK_WIDTH * 0.5);
 
-    // Colorful Side Barriers & Elevated Sidewalks
-    const sidewalkGeo = new THREE.BoxGeometry(3.2, 0.55, totalLen);
-    for (const sx of [-TRACK_WIDTH * 0.5 - 1.65, TRACK_WIDTH * 0.5 + 1.65]) {
-      const sw = new THREE.Mesh(sidewalkGeo, this.palette.sidewalkMat);
-      sw.position.set(sx, -0.45, -cfg.length * 0.5);
-      sw.receiveShadow = true;
-      this.courseGroup.add(sw);
-    }
-
-    const railColors = [cfg.railAccent, 0xfbbf24, cfg.railAccent, 0x38bdf8];
+    // Clean Pink-and-White Side Curbs & Support Pillars over the Blue Ocean
+    const railColors = [0xf472b6, 0xffffff, 0xf472b6, 0xf9a8d4];
     const segLen = 28;
     for (let z = 6; z > -cfg.length - 4; z -= segLen) {
       const color = railColors[Math.abs(Math.floor(z / segLen)) % railColors.length];
@@ -1076,92 +1471,34 @@ export class SandwichEngine {
         rail.position.set(bx, 0, z - segLen * 0.5);
         this.courseGroup.add(rail);
       }
-      if (!isShowcaseMenu) {
-        for (const side of [-1, 1] as const) {
-          const lamp = createSidewalkLamp(color);
-          lamp.position.set(side * (TRACK_WIDTH * 0.5 + 0.68), -0.18, z - segLen * 0.5);
-          lamp.rotation.y = side < 0 ? Math.PI : 0;
-          this.courseGroup.add(lamp);
-        }
-      }
       const pillar = createTrackPillar();
       pillar.position.set(0, 0, z - segLen * 0.5);
       this.courseGroup.add(pillar);
     }
 
-    // Festive Pennant Arches spanning across the track
-    if (!isShowcaseMenu) {
-      for (let az = -18; az > -cfg.length + 14; az -= 42) {
-        const arch = createFestiveArch();
-        arch.position.set(0, 0, az);
-        this.courseGroup.add(arch);
-      }
-    }
+    // Vast Blue Ocean Surrounding Both Sides of the Pink-and-Cream Runway
+    const oceanGeo = new THREE.PlaneGeometry(900, totalLen + 650);
+    const ocean = new THREE.Mesh(oceanGeo, this.palette.oceanMat);
+    ocean.rotation.x = -Math.PI / 2;
+    ocean.position.set(0, -1.45, -cfg.length * 0.5 - 120);
+    ocean.receiveShadow = true;
+    this.courseGroup.add(ocean);
 
-    // Lush Lower Ground Plane & Background Restaurants / Rooftop Mascots
-    const grassGeo = new THREE.PlaneGeometry(170, totalLen + 110);
-    const grass = new THREE.Mesh(grassGeo, this.palette.grassMat);
-    grass.rotation.x = -Math.PI / 2;
-    grass.position.set(0, -1.85, -cfg.length * 0.5);
-    grass.receiveShadow = true;
-    this.courseGroup.add(grass);
-
-    // Rolling horizon hills framing the world edges
-    const hills = createHorizonHills(cfg.length);
-    this.courseGroup.add(hills);
-
-    const wallColors = [0xffe4e6, 0xfef3c7, 0xdbeafe, 0xdcfce7, 0xf3e8ff];
-    const awningColors = ['#ef4444', '#f97316', '#0ea5e9', '#10b981', '#a855f7'];
-    let envIdx = 0;
-    for (let z = 0; z > -cfg.length - 10; z -= 18) {
-      for (const side of [-1, 1]) {
-        const xBase = side * (9.8 + rng() * 2.4);
-        if (envIdx % 2 === 0) {
-          const b = createRestaurantBuilding(
-            wallColors[envIdx % wallColors.length],
-            awningColors[envIdx % awningColors.length],
-            anisotropy,
-            4.8 + rng() * 1.4,
-            4.6 + rng() * 2.8,
-            4.8,
-            envIdx,
-          );
-          b.position.set(xBase, -1.85, z - rng() * 5);
-          b.rotation.y = side < 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
-          const sign = b.getObjectByName('roofSign');
-          if (sign) this.animatedProps.push(sign);
-          this.courseGroup.add(b);
-        } else {
-          const tree = createStylizedTree(0.95 + rng() * 0.55);
-          tree.position.set(side * (7.4 + rng() * 2.4), -1.85, z - rng() * 4);
-          this.courseGroup.add(tree);
-
-          if (envIdx % 3 === 0) {
-            const prop = createFoodDecorProp(envIdx);
-            prop.position.set(side * 10.6, 2.4 + rng() * 1.8, z - 4);
-            prop.rotation.y = side * 0.4;
-            this.animatedProps.push(prop);
-            this.courseGroup.add(prop);
-          }
-        }
-        envIdx++;
-      }
-    }
-
-    // Floating 3D Sky Clouds
+    // Floating 3D Sky Clouds framing the left/right bright cyan sky (clear of center face)
     for (let i = 0; i < 16; i++) {
       const cloud = createCloudCluster();
+      const side = i % 2 === 0 ? -1 : 1;
       cloud.position.set(
-        (rng() - 0.5) * 90,
-        14 + rng() * 11,
+        side * (16 + rng() * 44),
+        16 + rng() * 14,
         -i * (cfg.length / 14) + 10,
       );
-      cloud.scale.setScalar(0.9 + rng() * 0.9);
+      cloud.scale.setScalar(0.95 + rng() * 0.9);
       this.clouds.push(cloud);
       this.courseGroup.add(cloud);
     }
 
-    // Finish Station + Expressive Cartoon Customer customized per level
+    // Finish Station + Giant Hungry Cartoon Man at Far End of Runway
     const finish = createFinishStation(
       this.palette,
       anisotropy,
@@ -1175,18 +1512,11 @@ export class SandwichEngine {
     this.customerHeadMat = finish.customerHeadMat;
     this.customerBaseSkinHex = isShowcaseMenu ? 0xfdba74 : cfg.customer.skinColor;
     this.courseGroup.add(finish.group);
+    this.updateGiantCustomerHorizonScale(0);
 
     if (isShowcaseMenu) {
-      // Populate an appetizing gourmet preview sandwich on the Main Menu platter!
-      const previewLayers: IngredientType[] = [
-        'lettuce',
-        'patty',
-        'cheese',
-        'tomato',
-        'bacon',
-        'pickle',
-        'egg',
-      ];
+      // Showcase sandwich matching the clean cartoon reference sandwich (bottom bread + lettuce + tomato + top bread)
+      const previewLayers: IngredientType[] = ['lettuce', 'tomato'];
       for (const layerType of previewLayers) {
         this.addIngredientToStack(layerType, true);
       }
@@ -1303,8 +1633,9 @@ export class SandwichEngine {
         width: obsType === 'spinner' ? 1.55 : 1.35,
         mesh: obsMesh,
         hit: false,
+        avoidedReacted: false,
         moveAmp: moving ? (obsType === 'barrier' ? 1.5 : 0.9) : 0,
-        moveSpeed: 1.5 + rng() * 1.35,
+        moveSpeed: 1.22 + rng() * 1.1,
         phase: rng() * Math.PI * 2,
       });
       return true;
@@ -1348,19 +1679,27 @@ export class SandwichEngine {
     const weaveSeq = [0, 1, 2, 1];
     const zigzagSeq = [0, 0, 1, 2, 2, 1];
 
+    const reqCount = cfg.missionRequirements?.length ?? 0;
+    const reqIdxForZ = (zPos: number): number | undefined => {
+      if (reqCount <= 1) return reqCount === 1 ? 0 : undefined;
+      const p = clamp(-zPos / Math.max(cfg.length, 1), 0, 0.99);
+      return Math.min(reqCount - 1, Math.floor(p * reqCount));
+    };
+
     for (let z = -12; z > -cfg.length + 10; z -= step, row++) {
       if (nearGate(z)) continue;
+      const prefIdx: number | undefined = undefined;
 
       if (pattern === 'classic_weave') {
         // Gentle flowing ribbons across lanes with occasional single obstacles
         const lane = weaveSeq[row % weaveSeq.length];
-        if (row > 2 && row % 5 === 0 && rng() < cfg.obstacleRate * 2.4) {
+        if (row > 2 && row % 6 === 0 && rng() < cfg.obstacleRate * 2.1) {
           const obs = pickObstacle();
           const obsLane = (lane + 1 + Math.floor(rng() * 2)) % 3;
           if (obs) spawnObstacle(obsLane, z, obs);
-          spawnIngredient(lane, z, this.pickCollectibleType(cfg, rng, true));
+          spawnIngredient(lane, z, this.pickCollectibleType(cfg, rng, true, prefIdx));
         } else {
-          spawnIngredient(lane, z, this.pickCollectibleType(cfg, rng, rng() > cfg.badIngRate));
+          spawnIngredient(lane, z, this.pickCollectibleType(cfg, rng, rng() > cfg.badIngRate, prefIdx));
           if (row % 6 === 3 && cfg.level >= 2) {
             spawnBoostPad((lane + 2) % 3, z);
           }
@@ -1369,114 +1708,112 @@ export class SandwichEngine {
         // Twin parallel choices: tempting special/good lane vs rotten/bad or obstacle lane
         const goodLane = row % 4 < 2 ? 0 : 2;
         const altLane = goodLane === 0 ? 2 : 0;
-        spawnIngredient(goodLane, z, this.pickCollectibleType(cfg, rng, true));
-        if (row % 4 === 2 && rng() < cfg.obstacleRate * 2.2) {
+        spawnIngredient(goodLane, z, this.pickCollectibleType(cfg, rng, true, prefIdx));
+        if (row % 5 === 2 && rng() < cfg.obstacleRate * 1.9) {
           const obs = pickObstacle();
           if (obs) spawnObstacle(altLane, z, obs);
         } else {
-          const forceGoodAlt = rng() > Math.max(0.35, cfg.badIngRate * 1.8);
-          spawnIngredient(altLane, z, this.pickCollectibleType(cfg, rng, forceGoodAlt));
+          const forceGoodAlt = rng() > Math.max(0.35, cfg.badIngRate * 1.6);
+          spawnIngredient(altLane, z, this.pickCollectibleType(cfg, rng, forceGoodAlt, prefIdx));
         }
         if (row % 7 === 4) {
           spawnBoostPad(1, z);
         }
       } else if (pattern === 'zigzag_combo') {
-        // Fast slalom runs separated by sweeping hazards
+        // Flowing slalom runs with light hazards
         const lane = zigzagSeq[row % zigzagSeq.length];
-        if (row % 6 === 5) {
-          const obs = pickObstacle(['barrier', 'blade', 'knife', 'spinner']);
+        if (row % 7 === 5 && rng() < cfg.obstacleRate * 2.5 + 0.25) {
+          const obs = pickObstacle(['rotten', 'spilled_sauce', 'barrier', 'blade']);
           const safeLane = lane;
           const hazardLane = (safeLane + (row % 2 === 0 ? 1 : 2)) % 3;
           if (obs) spawnObstacle(hazardLane, z, obs);
-          spawnIngredient(safeLane, z, this.pickCollectibleType(cfg, rng, true));
+          spawnIngredient(safeLane, z, this.pickCollectibleType(cfg, rng, true, prefIdx));
         } else {
-          spawnIngredient(lane, z, this.pickCollectibleType(cfg, rng, true));
+          spawnIngredient(lane, z, this.pickCollectibleType(cfg, rng, true, prefIdx));
           if (rng() < cfg.badIngRate) {
-            spawnIngredient((lane + 2) % 3, z, this.pickCollectibleType(cfg, rng, false));
+            spawnIngredient((lane + 2) % 3, z, this.pickCollectibleType(cfg, rng, false, prefIdx));
           }
           if (row % 9 === 2) spawnBoostPad((lane + 1) % 3, z);
         }
       } else if (pattern === 'gap_gauntlet') {
         // High-reward craving lines flanking jumps + hazard lanes
         const safeLane = (row % 3);
-        if (row % 4 === 0 && rng() < cfg.obstacleRate * 2.1) {
-          const obs = pickObstacle(['spinner', 'rotten', 'barrier', 'wall']);
+        if (row % 5 === 0 && rng() < cfg.obstacleRate * 2.0) {
+          const obs = pickObstacle(['rotten', 'spilled_sauce', 'spinner', 'barrier']);
           const hazardLane = (safeLane + 1) % 3;
           if (obs) spawnObstacle(hazardLane, z, obs);
-          spawnIngredient(safeLane, z, this.pickCollectibleType(cfg, rng, true));
+          spawnIngredient(safeLane, z, this.pickCollectibleType(cfg, rng, true, prefIdx));
         } else {
-          spawnIngredient(safeLane, z, this.pickCollectibleType(cfg, rng, true));
-          if (rng() < cfg.badIngRate + 0.18) {
-            spawnIngredient((safeLane + 2) % 3, z, this.pickCollectibleType(cfg, rng, false));
+          spawnIngredient(safeLane, z, this.pickCollectibleType(cfg, rng, true, prefIdx));
+          if (rng() < cfg.badIngRate + 0.14) {
+            spawnIngredient((safeLane + 2) % 3, z, this.pickCollectibleType(cfg, rng, false, prefIdx));
           }
         }
       } else if (pattern === 'blade_corridor') {
-        // Two-lane obstacle gauntlets leaving 1 clean safe corridor filled with food
+        // Spacious food lanes with single-lane hazards (never double mechanical walls)
         const safeLane = [1, 0, 1, 2][Math.floor(row / 3) % 4];
-        if (row % 3 === 1) {
+        if (row % 5 === 2) {
           const otherLanes = [0, 1, 2].filter((l) => l !== safeLane);
-          const obsA = pickObstacle(['blade', 'knife', 'spinner']);
-          const obsB = pickObstacle(['rotten', 'wall', 'barrier', 'blade']);
+          const obsA = pickObstacle(['rotten', 'spilled_sauce', 'blade', 'knife', 'spinner']);
           if (obsA) spawnObstacle(otherLanes[0], z, obsA, true);
-          if (obsB && rng() < 0.72) spawnObstacle(otherLanes[1], z, obsB, true);
-          spawnIngredient(safeLane, z, this.pickCollectibleType(cfg, rng, true));
-        } else {
-          spawnIngredient(safeLane, z, this.pickCollectibleType(cfg, rng, true));
-          if (rng() < cfg.badIngRate) {
-            spawnIngredient((safeLane + 2) % 3, z, this.pickCollectibleType(cfg, rng, false));
+          spawnIngredient(safeLane, z, this.pickCollectibleType(cfg, rng, true, prefIdx));
+          if (rng() < 0.45) {
+            spawnIngredient(otherLanes[1], z, this.pickCollectibleType(cfg, rng, rng() > cfg.badIngRate, prefIdx));
           }
-          if (row % 5 === 0) {
+        } else {
+          spawnIngredient(safeLane, z, this.pickCollectibleType(cfg, rng, true, prefIdx));
+          if (rng() < cfg.badIngRate) {
+            spawnIngredient((safeLane + 2) % 3, z, this.pickCollectibleType(cfg, rng, false, prefIdx));
+          }
+          if (row % 6 === 0) {
             spawnBoostPad((safeLane + 1) % 3, z);
           }
         }
       } else if (pattern === 'gate_bonanza') {
         // Dense feeder lines between frequent multiplier gates
         const lane = row % 2 === 0 ? (row % 4 === 0 ? 0 : 2) : 1;
-        spawnIngredient(lane, z, this.pickCollectibleType(cfg, rng, true));
-        if (row % 5 === 3) {
+        spawnIngredient(lane, z, this.pickCollectibleType(cfg, rng, true, prefIdx));
+        if (row % 6 === 3) {
           const obs = pickObstacle();
           const obsLane = (lane + 1) % 3;
           if (obs) spawnObstacle(obsLane, z, obs);
         } else if (rng() < 0.45) {
           const sideLane = (lane + 2) % 3;
-          spawnIngredient(sideLane, z, this.pickCollectibleType(cfg, rng, rng() > cfg.badIngRate));
+          spawnIngredient(sideLane, z, this.pickCollectibleType(cfg, rng, rng() > cfg.badIngRate, prefIdx));
         }
         if (row % 8 === 1) spawnBoostPad(1, z);
       } else if (pattern === 'crusher_press') {
-        // Rhythmic overhead crushers + wall blockers with craving treasures right behind
-        if (row % 4 === 2) {
+        // Single-lane obstacles with plentiful craving pickups
+        if (row % 5 === 2) {
           const safeLane = (row % 3);
           const obsLane = (safeLane + 1) % 3;
-          const obs = pickObstacle(['crusher', 'wall']);
+          const obs = pickObstacle(['crusher', 'wall', 'rotten', 'spilled_sauce']);
           if (obs) spawnObstacle(obsLane, z, obs, true);
-          if (rng() < 0.65) {
-            const obs2 = pickObstacle(['blade', 'spinner', 'crusher']);
-            if (obs2) spawnObstacle((safeLane + 2) % 3, z, obs2, true);
-          }
-          spawnIngredient(safeLane, z, this.pickCollectibleType(cfg, rng, true));
+          spawnIngredient(safeLane, z, this.pickCollectibleType(cfg, rng, true, prefIdx));
         } else {
           const lane = weaveSeq[row % weaveSeq.length];
-          spawnIngredient(lane, z, this.pickCollectibleType(cfg, rng, true));
+          spawnIngredient(lane, z, this.pickCollectibleType(cfg, rng, true, prefIdx));
           if (rng() < cfg.badIngRate) {
-            spawnIngredient((lane + 2) % 3, z, this.pickCollectibleType(cfg, rng, false));
+            spawnIngredient((lane + 2) % 3, z, this.pickCollectibleType(cfg, rng, false, prefIdx));
           }
           if (row % 7 === 0) spawnBoostPad((lane + 1) % 3, z);
         }
       } else {
-        // 'chef_finale': High-tempo grand mix of crushers, blades, boost lanes & rare loot
+        // 'chef_finale': Energetic mix of food lines & single-lane hazards
         const safeLane = [0, 1, 2, 1][row % 4];
-        if (row % 3 === 2) {
+        if (row % 5 === 2) {
           const others = [0, 1, 2].filter((l) => l !== safeLane);
-          const obsA = pickObstacle(['crusher', 'blade', 'knife']);
-          const obsB = pickObstacle(['spinner', 'wall', 'barrier', 'rotten']);
+          const obsA = pickObstacle(['rotten', 'spilled_sauce', 'crusher', 'blade', 'fire']);
           if (obsA) spawnObstacle(others[0], z, obsA, true);
-          if (obsB && rng() < 0.82) spawnObstacle(others[1], z, obsB, true);
-          spawnIngredient(safeLane, z, this.pickCollectibleType(cfg, rng, true));
+          spawnIngredient(safeLane, z, this.pickCollectibleType(cfg, rng, true, prefIdx));
+          if (rng() < 0.42) {
+            spawnIngredient(others[1], z, this.pickCollectibleType(cfg, rng, rng() > cfg.badIngRate, prefIdx));
+          }
         } else {
-          spawnIngredient(safeLane, z, this.pickCollectibleType(cfg, rng, true));
+          spawnIngredient(safeLane, z, this.pickCollectibleType(cfg, rng, true, prefIdx));
           if (rng() < 0.48) {
             const altLane = (safeLane + 1) % 3;
-            spawnIngredient(altLane, z, this.pickCollectibleType(cfg, rng, rng() > cfg.badIngRate));
+            spawnIngredient(altLane, z, this.pickCollectibleType(cfg, rng, rng() > cfg.badIngRate, prefIdx));
           }
           if (row % 6 === 1) spawnBoostPad((safeLane + 2) % 3, z);
         }
@@ -1493,7 +1830,9 @@ export class SandwichEngine {
           !this.obstacles.some((o) => Math.abs(o.z - c.z) < 2.6 && Math.abs(o.baseX - c.x) < 1.1) &&
           !this.collectibles.some(
             (b) =>
-              INGREDIENT_CATALOG[b.type].category === 'bad' &&
+              b.type !== req.type &&
+              (INGREDIENT_CATALOG[b.type].category === 'bad' ||
+                (cfg.forbiddenIngredients ?? []).includes(b.type)) &&
               Math.abs(b.x - c.x) < 0.8 &&
               Math.abs(b.z - c.z) < 4.4,
           ),
@@ -1523,137 +1862,230 @@ export class SandwichEngine {
         }
       }
     }
+
+    // Spawn tempting forbidden ingredient decoys (chilli, onion, cheese, etc.) in open alternate lanes
+    const decoyForbidden = (cfg.forbiddenIngredients ?? []).filter(
+      (t) => INGREDIENT_CATALOG[t].category !== 'bad',
+    );
+    if (decoyForbidden.length > 0) {
+      let spawnedDecoys = 0;
+      for (let z = -22; z > -cfg.length + 22 && spawnedDecoys < 6; z -= 24) {
+        if (nearGate(z)) continue;
+        for (let l = 0; l < 3; l++) {
+          const lane = (l + Math.floor(rng() * 3)) % 3;
+          const x = LANE_CENTERS[lane];
+          if (nearGap(z, x) || laneHasObstacleNear(lane, z, 2.8)) continue;
+          const occupied = this.collectibles.some(
+            (c) => Math.abs(c.z - z) < 2.6 && Math.abs(c.x - x) < 1.0,
+          );
+          if (occupied) continue;
+          const decoy = decoyForbidden[spawnedDecoys % decoyForbidden.length];
+          spawnIngredient(lane, z, decoy);
+          spawnedDecoys++;
+          break;
+        }
+      }
+    }
   }
 
   private pickCollectibleType(
     cfg: LevelConfig,
     rng: () => number,
     preferGood: boolean,
+    preferredReqIdx?: number,
   ): IngredientType {
-    if (!preferGood && cfg.badPool.length > 0) {
-      return cfg.badPool[Math.floor(rng() * cfg.badPool.length)];
+    const forbidden = cfg.forbiddenIngredients ?? [];
+    if (!preferGood) {
+      const nonBadForbidden = forbidden.filter((t) => INGREDIENT_CATALOG[t].category !== 'bad');
+      if (nonBadForbidden.length > 0 && rng() < 0.45) {
+        return nonBadForbidden[Math.floor(rng() * nonBadForbidden.length)];
+      }
+      if (cfg.badPool.length > 0) {
+        return cfg.badPool[Math.floor(rng() * cfg.badPool.length)];
+      }
     }
     const missionReqs = cfg.missionRequirements ?? [];
-    if (missionReqs.length > 0 && rng() < 0.44) {
+    if (missionReqs.length > 0 && cfg.specialEvent?.type !== 'sky_tall') {
+      if (
+        preferredReqIdx !== undefined &&
+        preferredReqIdx >= 0 &&
+        preferredReqIdx < missionReqs.length &&
+        rng() < 0.72
+      ) {
+        return missionReqs[preferredReqIdx].type;
+      }
       return missionReqs[Math.floor(rng() * missionReqs.length)].type;
     }
-    if (cfg.specialPool.length > 0 && rng() < 0.16) {
-      return cfg.specialPool[Math.floor(rng() * cfg.specialPool.length)];
+    if (missionReqs.length > 0 && rng() < 0.68) {
+      return missionReqs[Math.floor(rng() * missionReqs.length)].type;
     }
-    if (cfg.customer.cravingIngredients.length > 0 && rng() < 0.25) {
-      const craving = cfg.customer.cravingIngredients[
-        Math.floor(rng() * cfg.customer.cravingIngredients.length)
-      ];
-      return craving;
+    const allowedSpecial = cfg.specialPool.filter((t) => !forbidden.includes(t));
+    if (allowedSpecial.length > 0 && rng() < 0.14) {
+      return allowedSpecial[Math.floor(rng() * allowedSpecial.length)];
     }
-    return cfg.goodPool[Math.floor(rng() * cfg.goodPool.length)];
+    const allowedCravings = cfg.customer.cravingIngredients.filter((t) => !forbidden.includes(t));
+    if (allowedCravings.length > 0 && rng() < 0.25) {
+      return allowedCravings[Math.floor(rng() * allowedCravings.length)];
+    }
+    const allowedGood = cfg.goodPool.filter((t) => !forbidden.includes(t));
+    const pool = allowedGood.length > 0 ? allowedGood : cfg.goodPool;
+    return pool[Math.floor(rng() * pool.length)];
+  }
+
+  private isIngredientForbidden(type: IngredientType): boolean {
+    if (INGREDIENT_CATALOG[type].category === 'bad') return true;
+    const forbidden = this.levelConfig.forbiddenIngredients ?? [];
+    if (forbidden.includes(type)) return true;
+    const ev = this.levelConfig.specialEvent?.type;
+    if (ev === 'green_only' && type !== 'lettuce' && type !== 'cucumber' && type !== 'pickle') {
+      return true;
+    }
+    if (ev === 'meat_only' && type !== 'patty' && type !== 'bacon' && type !== 'chicken' && type !== 'sausage') {
+      return true;
+    }
+    if (ev === 'no_cheese' && type === 'cheese') return true;
+    if (ev === 'no_chilli_rage' && type === 'chilli') return true;
+    return false;
   }
 
   private buildGatePair(cfg: LevelConfig, rng: () => number): [GateOption, GateOption] {
-    const candidates: GateOption[] = [
-      {
-        label: 'x2 CHEESE',
-        subLabel: 'DOUBLE CHEESE!',
-        kind: 'multiply_ingredient',
-        ingredient: 'cheese',
-        value: 2,
-        accentColor: '#f59e0b',
-        positive: true,
-      },
-      {
-        label: '+5 TOMATO',
-        subLabel: 'JUICY STACK',
-        kind: 'add_ingredient',
-        ingredient: 'tomato',
-        value: 5,
-        accentColor: '#ef4444',
-        positive: true,
-      },
-      {
-        label: '+4 MEAT',
-        subLabel: 'EXTRA PATTIES',
-        kind: 'add_ingredient',
-        ingredient: 'patty',
-        value: 4,
-        accentColor: '#9a3412',
-        positive: true,
-      },
-      {
-        label: 'EXTRA BACON',
-        subLabel: '+4 CRISPY STRIPS',
-        kind: 'add_ingredient',
-        ingredient: 'bacon',
-        value: 4,
-        accentColor: '#dc2626',
-        positive: true,
-      },
-      {
-        label: '+4 CHICKEN',
-        subLabel: 'GRILLED FILLETS',
-        kind: 'add_ingredient',
-        ingredient: 'chicken',
-        value: 4,
-        accentColor: '#d97706',
-        positive: true,
-      },
-      {
-        label: 'FRESH VEGGIES',
-        subLabel: 'LETTUCE + CUCUMBER',
-        kind: 'add_combo',
-        comboIngredients: ['lettuce', 'cucumber', 'pickle', 'onion'],
-        value: 4,
-        accentColor: '#16a34a',
-        positive: true,
-      },
-      {
+    const forbidden = new Set<IngredientType>(cfg.forbiddenIngredients ?? []);
+    const reqs = cfg.missionRequirements ?? [];
+    const ev = cfg.specialEvent?.type;
+    const candidates: GateOption[] = [];
+
+    if (reqs.length > 0 && ev !== 'sky_tall') {
+      // Strictly build gates from the customer's requested ingredients so unrequested toppings never sneak onto the sandwich
+      for (const req of reqs) {
+        const meta = INGREDIENT_CATALOG[req.type];
+        const shortName = meta.name.split(' ')[0].toUpperCase();
+        candidates.push({
+          label: `+2 ${shortName}`,
+          subLabel: 'ORDER BOOST!',
+          kind: 'add_ingredient',
+          ingredient: req.type,
+          value: 2,
+          accentColor: meta.color,
+          positive: true,
+        });
+        candidates.push({
+          label: `x2 ${shortName}`,
+          subLabel: 'DOUBLE LAYER!',
+          kind: 'multiply_ingredient',
+          ingredient: req.type,
+          value: 2,
+          accentColor: meta.color,
+          positive: true,
+        });
+      }
+      if (reqs.length >= 2) {
+        candidates.push({
+          label: 'ORDER COMBO',
+          subLabel: 'EXTRA TOPPINGS!',
+          kind: 'add_combo',
+          comboIngredients: reqs.map((r) => r.type),
+          value: Math.min(3, reqs.length),
+          accentColor: '#16a34a',
+          positive: true,
+        });
+      }
+      candidates.push({
         label: 'x2 STACK',
         subLabel: 'TOWER BOOST!',
         kind: 'multiply_stack',
         value: 2,
         accentColor: '#0284c7',
         positive: true,
-      },
-    ];
-
-    if (cfg.specialPool.includes('goldencheese')) {
-      candidates.push({
-        label: 'GOLD CHEESE',
-        subLabel: '+2 ROYAL SLICES',
-        kind: 'add_ingredient',
-        ingredient: 'goldencheese',
-        value: 2,
-        accentColor: '#eab308',
-        positive: true,
       });
-    }
-    if (cfg.specialPool.includes('truffle')) {
-      candidates.push({
-        label: 'TRUFFLE DROP',
-        subLabel: '+2 RARE TRUFFLES',
-        kind: 'add_ingredient',
-        ingredient: 'truffle',
-        value: 2,
-        accentColor: '#a855f7',
-        positive: true,
-      });
-    }
-    if (cfg.specialPool.includes('chilli') || cfg.specialPool.includes('hotsauce')) {
-      candidates.push({
-        label: 'SPICY FIESTA',
-        subLabel: 'CHILLI + HOT SAUCE',
-        kind: 'add_combo',
-        comboIngredients: ['chilli', 'hotsauce'],
-        value: 3,
-        accentColor: '#ef4444',
-        positive: true,
-      });
+    } else {
+      candidates.push(
+        {
+          label: 'x2 CHEESE',
+          subLabel: 'DOUBLE CHEESE!',
+          kind: 'multiply_ingredient',
+          ingredient: 'cheese',
+          value: 2,
+          accentColor: '#f59e0b',
+          positive: true,
+        },
+        {
+          label: '+3 TOMATO',
+          subLabel: 'JUICY STACK',
+          kind: 'add_ingredient',
+          ingredient: 'tomato',
+          value: 3,
+          accentColor: '#ef4444',
+          positive: true,
+        },
+        {
+          label: '+3 MEAT',
+          subLabel: 'EXTRA PATTIES',
+          kind: 'add_ingredient',
+          ingredient: 'patty',
+          value: 3,
+          accentColor: '#9a3412',
+          positive: true,
+        },
+        {
+          label: 'EXTRA BACON',
+          subLabel: '+3 CRISPY STRIPS',
+          kind: 'add_ingredient',
+          ingredient: 'bacon',
+          value: 3,
+          accentColor: '#dc2626',
+          positive: true,
+        },
+        {
+          label: '+3 CHICKEN',
+          subLabel: 'GRILLED FILLETS',
+          kind: 'add_ingredient',
+          ingredient: 'chicken',
+          value: 3,
+          accentColor: '#d97706',
+          positive: true,
+        },
+        {
+          label: 'FRESH GREENS',
+          subLabel: 'LETTUCE + PICKLE',
+          kind: 'add_combo',
+          comboIngredients: ['lettuce', 'cucumber', 'pickle'],
+          value: 3,
+          accentColor: '#16a34a',
+          positive: true,
+        },
+        {
+          label: 'x2 STACK',
+          subLabel: 'TOWER BOOST!',
+          kind: 'multiply_stack',
+          value: 2,
+          accentColor: '#0284c7',
+          positive: true,
+        },
+      );
     }
 
-    const idxA = Math.floor(rng() * candidates.length);
-    let idxB = Math.floor(rng() * candidates.length);
-    if (idxB === idxA) idxB = (idxA + 1) % candidates.length;
+    const isGateAllowed = (opt: GateOption): boolean => {
+      const checkType = (t: IngredientType): boolean => {
+        if (forbidden.has(t)) return false;
+        if (ev === 'green_only' && t !== 'lettuce' && t !== 'cucumber' && t !== 'pickle') return false;
+        if (ev === 'meat_only' && t !== 'patty' && t !== 'bacon' && t !== 'chicken' && t !== 'sausage') return false;
+        if (ev === 'no_cheese' && t === 'cheese') return false;
+        if (ev === 'no_chilli_rage' && t === 'chilli') return false;
+        return true;
+      };
+      if (opt.ingredient && !checkType(opt.ingredient)) return false;
+      if (opt.comboIngredients && !opt.comboIngredients.every(checkType)) return false;
+      return true;
+    };
 
-    return [candidates[idxA], candidates[idxB]];
+    const filtered = candidates.filter(isGateAllowed);
+    const pool = filtered.length >= 2 ? filtered : candidates;
+
+    const idxA = Math.floor(rng() * pool.length);
+    let idxB = Math.floor(rng() * pool.length);
+    if (idxB === idxA) idxB = (idxA + 1) % pool.length;
+
+    return [pool[idxA], pool[idxB]];
   }
 
   private addIngredientToStack(type: IngredientType, instant = false, dropDelay = 0): void {
@@ -1661,16 +2093,16 @@ export class SandwichEngine {
     const model = createIngredientModel(type, this.palette);
     const measuredHeight = (model.userData.stackHeight as number) || meta.thickness;
 
-    // Slight organic rotation & horizontal variation so every layer looks hand-stacked
-    const jitterRot = (Math.random() - 0.5) * 0.36;
-    const jitterX = (Math.random() - 0.5) * 0.035;
-    const jitterZ = (Math.random() - 0.5) * 0.035;
+    // Neat, well-proportioned alignment so every layer sits cleanly on the previous layer
+    const jitterRot = instant ? 0 : (Math.random() - 0.5) * 0.12;
+    const jitterX = instant ? 0 : (Math.random() - 0.5) * 0.014;
+    const jitterZ = instant ? 0 : (Math.random() - 0.5) * 0.014;
     model.rotation.y = jitterRot;
 
     const targetY = this.bottomBreadHeight + this.currentFillHeight;
-    const dropOffset = instant ? 0 : 0.68;
+    const dropOffset = instant ? 0 : 0.36;
     model.position.set(jitterX, targetY + dropOffset, jitterZ);
-    model.scale.setScalar(instant ? 1 : 0.85);
+    model.scale.setScalar(instant ? 1 : 0.9);
 
     this.sandwichStackGroup.add(model);
 
@@ -1681,7 +2113,7 @@ export class SandwichEngine {
       jitterX,
       jitterZ,
       dropOffset,
-      dropVel: instant ? 0 : -1.2,
+      dropVel: instant ? 0 : -1.0,
       dropDelay,
       squashTimer: instant ? 1 : -1,
       swayX: 0,
@@ -1695,9 +2127,8 @@ export class SandwichEngine {
     this.topBreadY = this.bottomBreadHeight + this.currentFillHeight;
     if (instant) {
       this.topBread.position.set(0, this.topBreadY, 0);
-    } else {
-      // Pop top bread slightly upward to welcome the incoming layer
-      this.topBreadBounceVel = Math.max(this.topBreadBounceVel, 2.4);
+    } else if (this.topBread.visible) {
+      this.topBreadBounceVel = Math.max(this.topBreadBounceVel, 2.2);
     }
 
     if (!instant) {
@@ -1708,12 +2139,24 @@ export class SandwichEngine {
       } else {
         this.badCount += 1;
       }
-      this.missionCollectedCounts.set(
-        type,
-        (this.missionCollectedCounts.get(type) ?? 0) + 1,
-      );
-      this.score = Math.max(0, this.score + meta.points);
-      this.qualityPercent = clamp(this.qualityPercent + meta.qualityDelta, 0, 100);
+
+      const isForbidden = this.isIngredientForbidden(type);
+      const isRequested = (this.levelConfig.missionRequirements ?? []).some((r) => r.type === type);
+
+      if (!isForbidden) {
+        this.missionCollectedCounts.set(
+          type,
+          (this.missionCollectedCounts.get(type) ?? 0) + 1,
+        );
+      }
+
+      if (isForbidden) {
+        this.score = Math.max(0, this.score - 20);
+        this.qualityPercent = clamp(this.qualityPercent - 16, 0, 100);
+      } else {
+        this.score = Math.max(0, this.score + meta.points + (isRequested ? 12 : 0));
+        this.qualityPercent = clamp(this.qualityPercent + meta.qualityDelta, 0, 100);
+      }
     }
   }
 
@@ -1734,13 +2177,24 @@ export class SandwichEngine {
       };
     });
     const allIngredientsCollected = targets.every((t) => t.completed);
+    const tallOk =
+      this.levelConfig.specialEvent?.type !== 'sky_tall' ||
+      (this.finishingActive || this.status === 'victory'
+        ? this.deliveredStackCount >= (this.levelConfig.specialEvent.minStack ?? 16)
+        : this.stackedItems.length >= (this.levelConfig.specialEvent.minStack ?? 16));
     const reachFinishSafely = this.finishingActive || this.status === 'victory';
     const missionComplete =
-      allIngredientsCollected && this.badCount === 0 && !this.fallingIntoGap;
+      allIngredientsCollected &&
+      tallOk &&
+      this.badCount === 0 &&
+      this.wrongCount === 0 &&
+      !this.fallingIntoGap;
     return {
       targets,
       avoidRotten: true,
       rottenCollected: this.badCount,
+      wrongCollected: this.wrongCount,
+      forbiddenIngredients: this.levelConfig.forbiddenIngredients ?? [],
       reachFinishSafely,
       allIngredientsCollected,
       missionComplete,
@@ -1871,6 +2325,13 @@ export class SandwichEngine {
     this.emitHud();
   }
 
+  private getHappinessRating(happiness: number): HappinessRating {
+    if (happiness >= 90) return 'Extremely Happy';
+    if (happiness >= 70) return 'Happy';
+    if (happiness >= 40) return 'Disappointed';
+    return 'Angry';
+  }
+
   private evaluateReaction(): CustomerReactionType {
     const cust = this.levelConfig.customer;
     let deliveredSpicy = 0;
@@ -1888,11 +2349,13 @@ export class SandwichEngine {
       }
     }
 
-    if (deliveredBad >= 2 || (deliveredBad >= 1 && this.qualityPercent < 45)) return 'rotten';
-    if (deliveredSpicy >= 2 && !cust.spicyTolerant) return 'spicy';
+    if (deliveredBad >= 1 || this.badCount >= 1) return 'rotten';
+    if ((deliveredSpicy >= 1 && !cust.spicyTolerant) || (this.wrongCount >= 2 && this.happiness < 45)) {
+      return 'spicy';
+    }
     if (deliveredGoodOrSpecial <= 4) return 'small';
-    if (cravingMatches >= 3 && this.qualityPercent >= 70) return 'craving';
-    if (deliveredGoodOrSpecial >= 18) return 'huge';
+    if (this.happiness >= 85 && cravingMatches >= 2) return 'craving';
+    if (deliveredGoodOrSpecial >= 16) return 'huge';
     return 'perfect';
   }
 
@@ -1906,28 +2369,24 @@ export class SandwichEngine {
     const totalObstacles = this.obstacles.length + this.gaps.length;
     const obstaclesAvoided = Math.max(0, totalObstacles - this.obstaclesHit);
     const completionTimeSec = Number(this.elapsedRunSec.toFixed(1));
+    const finalHappiness = Math.round(this.happiness);
+    const happinessRating = this.getHappinessRating(finalHappiness);
 
     const missionBonus = mission.missionComplete ? 250 : 0;
     const bonus =
-      this.deliveredStackCount * 25 + Math.round(this.qualityPercent * 3) + missionBonus;
+      this.deliveredStackCount * 25 +
+      Math.round(this.qualityPercent * 2 + finalHappiness * 2) +
+      missionBonus;
     const finalScore = Math.max(0, this.score + bonus);
     this.score = finalScore;
 
     let stars: 1 | 2 | 3 = 1;
-    if (
-      this.qualityPercent >= 78 &&
-      this.deliveredStackCount >= 8 &&
-      this.obstaclesHit <= 1 &&
-      mission.allIngredientsCollected
-    ) {
+    if (finalHappiness >= 80 && mission.missionComplete && this.obstaclesHit <= 1) {
       stars = 3;
-    } else if (
-      (this.qualityPercent >= 55 && this.deliveredStackCount >= 5) ||
-      mission.allIngredientsCollected
-    ) {
+    } else if (finalHappiness >= 60 || mission.allIngredientsCollected) {
       stars = 2;
     }
-    if (this.pendingReaction === 'rotten') stars = 1;
+    if (this.pendingReaction === 'rotten' || finalHappiness < 40) stars = 1;
 
     const cravingCoinBonus = this.pendingReaction === 'craving' ? 20 : 0;
     const missionCoinBonus = mission.missionComplete ? 40 : 0;
@@ -1941,11 +2400,11 @@ export class SandwichEngine {
     const reactionCopy: Record<CustomerReactionType, { title: string; quote: string }> = {
       craving: {
         title: cust.cravingTitle,
-        quote: cust.cravingQuote,
+        quote: mission.missionComplete ? '"THAT\'S EXACTLY WHAT I WANTED!"' : cust.cravingQuote,
       },
       perfect: {
-        title: 'DELICIOUS!',
-        quote: cust.perfectQuote,
+        title: mission.missionComplete ? 'ORDER NAILED!!' : 'DELICIOUS!',
+        quote: mission.missionComplete ? '"THAT\'S EXACTLY WHAT I WANTED!"' : cust.perfectQuote,
       },
       spicy: {
         title: 'TOO SPICY!!',
@@ -1970,18 +2429,22 @@ export class SandwichEngine {
       goodCount: this.goodCount,
       specialCount: this.specialCount,
       badCount: this.badCount,
+      wrongCount: this.wrongCount,
       obstaclesHit: this.obstaclesHit,
       obstaclesAvoided,
       totalObstacles,
       totalIngredients: totalCollected,
       sandwichHeight: Number((this.deliveredHeight + 0.2).toFixed(1)),
       qualityPercent: Math.round(this.qualityPercent),
+      happiness: finalHappiness,
+      happinessRating,
       completionTimeSec,
       stars,
       coinsRewarded,
       mode: this.mode,
       mission,
       customerName: cust.name,
+      personalityTag: cust.personalityTag,
       reactionType: this.pendingReaction,
       reactionTitle: reactionCopy[this.pendingReaction].title,
       reactionQuote: reactionCopy[this.pendingReaction].quote,
@@ -2016,6 +2479,7 @@ export class SandwichEngine {
         missionComplete: mission.missionComplete,
         score: finalScore,
         qualityPercent: Math.round(this.qualityPercent),
+        happiness: finalHappiness,
         stars,
         coinsRewarded,
         completionTimeSec,
@@ -2027,6 +2491,11 @@ export class SandwichEngine {
 
     this.highScore = save.highestScore;
     this.totalCoins = save.totalCoins;
+    if (stars === 3) {
+      this.sound.playThreeStarFanfare();
+    } else {
+      this.sound.playVictory();
+    }
     this.emitHud();
   }
 
@@ -2057,36 +2526,38 @@ export class SandwichEngine {
   };
 
   private update(dt: number): void {
-    // Animate clouds, boost pad chevrons, rooftop food signs, and finish balloons
+    // Animate clouds, ocean waves, boost pad chevrons, and finish balloons
     for (const c of this.clouds) {
       c.position.x += dt * 0.45;
-      if (c.position.x > 52) c.position.x = -52;
+      if (c.position.x > 65) c.position.x = -65;
     }
+    this.palette.oceanTex.offset.y = (this.palette.oceanTex.offset.y - dt * 0.18) % 1;
+    this.palette.oceanTex.offset.x = Math.sin(this.elapsedTime * 0.28) * 0.06;
     this.palette.boostPadTex.offset.y = (this.palette.boostPadTex.offset.y - dt * 2.2) % 1;
     for (let i = 0; i < this.animatedProps.length; i++) {
       const prop = this.animatedProps[i];
       if (prop.name === 'balloon') {
-        prop.position.y = 2.85 + Math.sin(this.elapsedTime * 2.4 + i) * 0.14;
+        prop.position.y = 3.2 + Math.sin(this.elapsedTime * 2.4 + i) * 0.14;
       } else {
         prop.rotation.y += dt * 0.9;
       }
     }
 
     if (this.status === 'menu') {
-      // Smooth gourmet menu showcase orbit framing the sandwich on its wooden platter
+      // Smooth gourmet menu showcase framing the sandwich with runway, ocean & Giant Man behind
       this.sandwichStackGroup.rotation.y += dt * 0.8;
       this.menuPlatter.rotation.y += dt * 0.8;
       _tmpCamPos.set(
-        Math.sin(this.elapsedTime * 0.42) * 1.45,
-        2.35 + Math.sin(this.elapsedTime * 0.7) * 0.12,
-        4.15,
+        Math.sin(this.elapsedTime * 0.42) * 1.35,
+        2.6 + Math.sin(this.elapsedTime * 0.7) * 0.1,
+        4.6,
       );
-      _tmpCamLook.set(0, 0.88, 0);
+      _tmpCamLook.set(0, 1.35, -8.0);
       this.camPos.lerp(_tmpCamPos, 1 - Math.exp(-6 * dt));
       this.camLook.lerp(_tmpCamLook, 1 - Math.exp(-6 * dt));
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(this.camLook);
-      this.camera.fov = damp(this.camera.fov, 49, 8, dt);
+      this.camera.fov = damp(this.camera.fov, 50, 8, dt);
       this.camera.updateProjectionMatrix();
       this.dirLight.position.set(8, 18, 12);
       this.dirLight.target.position.set(0, 0.5, 0);
@@ -2099,6 +2570,7 @@ export class SandwichEngine {
     }
 
     this.updateParticles(dt);
+    this.updateFlyingIngredients(dt);
     this.updateStackVisuals(dt);
 
     if (this.banner) {
@@ -2118,38 +2590,108 @@ export class SandwichEngine {
     }
 
     if (this.status === 'victory') {
+      this.updateGiantCustomerHorizonScale(0);
       this.animateCustomerReaction(dt, this.elapsedTime);
       const finishZ = -this.totalDistance;
       _tmpCamPos.set(
-        1.65 + Math.sin(this.elapsedTime * 0.65) * 0.45,
-        4.35,
-        finishZ - 1.15,
+        1.15 + Math.sin(this.elapsedTime * 0.65) * 0.45,
+        6.55,
+        finishZ + 7.8,
       );
-      _tmpCamLook.set(0, 3.6, finishZ - 5.95);
+      _tmpCamLook.set(0, 6.25, finishZ - 8.4);
       this.camPos.lerp(_tmpCamPos, 1 - Math.exp(-3.5 * dt));
       this.camLook.lerp(_tmpCamLook, 1 - Math.exp(-3.5 * dt));
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(this.camLook);
+      this.updateMouthScreenPosition();
+      if (this.liveReactionTimer > 0) {
+        this.liveReactionTimer = Math.max(0, this.liveReactionTimer - dt);
+        if (this.liveReactionTimer <= 0) {
+          this.liveReactionText = null;
+          this.emitHud();
+        }
+      }
       return;
     }
 
     // Active Gameplay ('playing')
     if (this.finishingActive) {
       this.updateFinishSequence(dt);
+      this.updateMouthScreenPosition();
+      if (this.liveReactionTimer > 0) {
+        this.liveReactionTimer = Math.max(0, this.liveReactionTimer - dt);
+      }
+      this.hudEmitAccum += dt;
+      if (this.hudEmitAccum >= 0.08) {
+        this.hudEmitAccum = 0;
+        this.emitHud();
+      }
       return;
     }
 
-    this.elapsedRunSec += dt;
+    // Pre-level 2-second customer food request phase before starting the run
     if (this.missionIntroRemaining > 0) {
       this.missionIntroRemaining = Math.max(0, this.missionIntroRemaining - dt);
+      const idleBob = Math.sin(this.elapsedTime * 4.2) * 0.03;
+      this.playerRoot.position.set(0, idleBob, 0);
+      this.playerShadow.scale.setScalar(1.0);
+      this.playerShadow.position.y = -idleBob + 0.03;
+      this.sandwichStackGroup.rotation.z = damp(this.sandwichStackGroup.rotation.z, 0, 10, dt);
+
+      this.animateApproachingCustomer(dt);
+
+      const introPortraitPull = this.camera.aspect < 1.0 ? (1.0 - this.camera.aspect) * 2.5 : 0;
+      _tmpCamPos.set(0, 3.85 + introPortraitPull * 0.35, 8.6 + introPortraitPull);
+      _tmpCamLook.set(0, 1.4, -15.0);
+      this.camPos.lerp(_tmpCamPos, 1 - Math.exp(-7 * dt));
+      this.camLook.lerp(_tmpCamLook, 1 - Math.exp(-7 * dt));
+      this.camera.position.copy(this.camPos);
+      this.camera.lookAt(this.camLook);
+      this.dirLight.position.set(12, 22, 14);
+      this.dirLight.target.position.set(0, 0, -6);
+      this.dirLight.target.updateMatrixWorld();
+      this.updateMouthScreenPosition();
+
+      if (this.missionIntroRemaining <= 0) {
+        this.aiActionLabel = this.mode === 'auto' ? 'Collecting order' : null;
+        this.emitHud();
+      } else {
+        this.hudEmitAccum += dt;
+        if (this.hudEmitAccum >= 0.08) {
+          this.hudEmitAccum = 0;
+          this.emitHud();
+        }
+      }
+      return;
     }
 
-    // Forward speed estimate for AI lookahead
-    const speedMult = this.boostTimer > 0 ? 1.48 : this.hitStumbleTimer > 0 ? 0.65 : 1.0;
+    if (this.liveReactionTimer > 0) {
+      this.liveReactionTimer = Math.max(0, this.liveReactionTimer - dt);
+      if (this.liveReactionTimer <= 0) {
+        this.liveReactionMood = 'idle';
+        this.liveReactionText = null;
+      }
+    }
+
+    this.elapsedRunSec += dt;
+    if (this.timeLimitRemaining !== null) {
+      this.timeLimitRemaining = Math.max(0, this.timeLimitRemaining - dt);
+      if (this.timeLimitRemaining <= 0) {
+        this.triggerGameOver('Time ran out on the Lunch Rush!');
+        return;
+      }
+    }
+
+    // Forward speed estimate for AI lookahead & gameplay
+    const speedMult = this.boostTimer > 0 ? 1.34 : this.hitStumbleTimer > 0 ? 0.65 : 1.0;
     const forwardSpeed = this.baseSpeed * speedMult;
+
+    this.laneWhooshCooldown = Math.max(0, this.laneWhooshCooldown - dt);
+    this.obstacleWarningCooldown = Math.max(0, this.obstacleWarningCooldown - dt);
 
     if (this.mode === 'auto') {
       this.aiCommitTimer = Math.max(0, this.aiCommitTimer - dt);
+      const prevAiLane = this.aiCommittedLane;
       const missionSnap = this.getMissionSnapshot();
       const decision = computeAiDecision({
         playerX: this.playerX,
@@ -2159,6 +2701,10 @@ export class SandwichEngine {
         elapsedTime: this.elapsedTime,
         spicyTolerant: Boolean(this.levelConfig.customer.spicyTolerant),
         mission: missionSnap,
+        activeRequestType: null,
+        forbiddenIngredients: this.levelConfig.forbiddenIngredients ?? [],
+        specialEvent: this.levelConfig.specialEvent ?? null,
+        stackCount: this.stackedItems.length,
         stackedTypes: this.stackedItems.map((l) => l.type),
         collectibles: this.collectibles,
         obstacles: this.obstacles,
@@ -2172,18 +2718,36 @@ export class SandwichEngine {
       this.aiCommittedLane = decision.chosenLane;
       this.aiCommitTimer = decision.nextCommitTimer;
       this.aiActionLabel = decision.actionLabel;
+      if (decision.chosenLane !== prevAiLane && this.laneWhooshCooldown <= 0) {
+        this.sound.playLaneWhoosh();
+        this.laneWhooshCooldown = 0.24;
+      }
       if (decision.shouldJump) {
         this.tryJump();
       }
     } else {
-      // Manual keyboard movement
-      const moveSpeed = 10.5;
-      if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) {
-        this.targetX = clamp(this.targetX - moveSpeed * dt, -PLAYER_MAX_X, PLAYER_MAX_X);
+      // Manual Play: smooth keyboard (ArrowLeft/Right, A/D, Space/Up/W), touch swipe/buttons & pointer drag
+      let moveDir = 0;
+      if (this.keys.has('ArrowLeft') || this.keys.has('KeyA')) moveDir -= 1;
+      if (this.keys.has('ArrowRight') || this.keys.has('KeyD')) moveDir += 1;
+      moveDir = clamp(moveDir + this.manualMoveDir, -1, 1);
+
+      if (moveDir !== 0) {
+        this.targetX = clamp(this.targetX + moveDir * 10.4 * dt, -PLAYER_MAX_X, PLAYER_MAX_X);
       }
-      if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) {
-        this.targetX = clamp(this.targetX + moveSpeed * dt, -PLAYER_MAX_X, PLAYER_MAX_X);
+      if (this.keys.has('Space') || this.keys.has('ArrowUp') || this.keys.has('KeyW')) {
+        this.tryJump();
       }
+
+      const nearestLane = this.targetX < -1.1 ? 0 : this.targetX > 1.1 ? 2 : 1;
+      if (nearestLane !== this.lastManualLane) {
+        this.lastManualLane = nearestLane;
+        if (this.laneWhooshCooldown <= 0) {
+          this.sound.playLaneWhoosh();
+          this.laneWhooshCooldown = 0.22;
+        }
+      }
+      this.aiActionLabel = null;
     }
 
     this.prevPlayerX = this.playerX;
@@ -2221,9 +2785,8 @@ export class SandwichEngine {
     this.playerRoot.position.set(this.playerX, this.playerY + bob, this.playerZ);
     this.sandwichStackGroup.rotation.z = damp(this.sandwichStackGroup.rotation.z, bank, 12, dt);
 
-    // Invulnerability flicker
-    this.sandwichStackGroup.visible =
-      this.invulnTimer <= 0 || Math.floor(this.elapsedTime * 18) % 2 === 0;
+    // Keep the sandwich continuously visible without flickering
+    this.sandwichStackGroup.visible = true;
 
     // Shadow tracking
     const shadowScale = clamp(1 - this.playerY * 0.14, 0.45, 1.0);
@@ -2235,12 +2798,12 @@ export class SandwichEngine {
       if (c.collected) continue;
       const spin = c.mesh.getObjectByName('spinModel');
       if (spin) {
-        spin.rotation.y += dt * 2.4;
-        spin.position.y = 0.3 + Math.sin(this.elapsedTime * 3.5 + c.phase) * 0.08;
+        spin.rotation.y += dt * 1.85;
+        spin.position.y = 0.3 + Math.sin(this.elapsedTime * 2.8 + c.phase) * 0.08;
         const stink = spin.getObjectByName('stinkGroup');
         if (stink) {
-          stink.rotation.y -= dt * 3.6;
-          stink.position.y = Math.sin(this.elapsedTime * 5 + c.phase) * 0.04;
+          stink.rotation.y -= dt * 2.8;
+          stink.position.y = Math.sin(this.elapsedTime * 4 + c.phase) * 0.04;
         }
       }
       const halo = c.mesh.getObjectByName('haloRing');
@@ -2249,36 +2812,107 @@ export class SandwichEngine {
         halo.scale.setScalar(s);
       }
 
-      if (Math.abs(this.playerZ - c.z) < 0.85 && Math.abs(this.playerX - c.x) < 1.02 && this.playerY < 1.4) {
+      if (Math.abs(this.playerZ - c.z) < 0.9 && Math.abs(this.playerX - c.x) < 1.05 && this.playerY < 1.4) {
         c.collected = true;
         c.mesh.visible = false;
         const meta = INGREDIENT_CATALOG[c.type];
+        const reqs = this.levelConfig.missionRequirements ?? [];
         const prevMissionTarget = this.getMissionSnapshot().targets.find((t) => t.type === c.type);
-        this.addIngredientToStack(c.type);
-        this.sound.playCollect(this.stackedItems.length, c.type);
+        const isForbidden = this.isIngredientForbidden(c.type);
+        const isSkyTall = this.levelConfig.specialEvent?.type === 'sky_tall';
+        const isRequested = reqs.length === 0 || isSkyTall || reqs.some((r) => r.type === c.type);
 
         _tmpBurstPos.set(c.x, 0.45, c.z);
-        if (meta.category === 'bad') {
-          this.showBanner(`${meta.name}!`, 'bad', 0.85);
-          this.spawnBurst(_tmpBurstPos, 0x84cc16, 10);
-          this.spawnPickupRing(_tmpBurstPos, 0x84cc16, 1.5);
-        } else if (
-          prevMissionTarget &&
-          !prevMissionTarget.completed &&
-          prevMissionTarget.remaining === 1
-        ) {
-          this.showBanner(`${meta.name} Goal Done!`, 'special', 0.95);
-          this.spawnBurst(_tmpBurstPos, 0xfde047, 14);
-          this.spawnPickupRing(_tmpBurstPos, 0xfde047, 2.25);
-        } else if (meta.category === 'special') {
-          this.showBanner(`+${meta.points} ${meta.name}!`, 'special', 0.85);
-          this.spawnBurst(_tmpBurstPos, 0xfde047, 12);
-          this.spawnPickupRing(_tmpBurstPos, 0xfde047, 2.0);
+        if (isForbidden || !isRequested) {
+          // Wrong ingredients MUST NOT be added to the sandwich
+          this.wrongCount += 1;
+          this.midRunVoiceActive = false;
+
+          if (!isForbidden && !isRequested) {
+            this.score = Math.max(0, this.score - 12);
+            this.happiness = clamp(this.happiness - 8, 0, 100);
+            this.sound.playWrongOrderBuzzer();
+            this.liveReactionMood = 'angry_wrong';
+            this.liveReactionTimer = 1.15;
+            this.showBanner(`Not Ordered: ${meta.name}!`, 'bad', 0.85);
+            this.spawnBurst(_tmpBurstPos, 0xf97316, 10);
+            this.spawnPickupRing(_tmpBurstPos, 0xf97316, 1.5);
+          } else {
+            if (meta.category === 'bad') {
+              this.badCount += 1;
+            }
+            this.score = Math.max(0, this.score - 20);
+            this.qualityPercent = clamp(this.qualityPercent - 16, 0, 100);
+            this.happiness = clamp(this.happiness - 20, 0, 100);
+            if (c.type === 'chilli' || c.type === 'hotsauce') {
+              this.sound.playSpicyAlarm();
+              this.liveReactionMood = 'angry_spicy';
+              this.liveReactionTimer = 1.75;
+              this.showBanner(`NO ${meta.name.toUpperCase()}! -20%`, 'bad', 1.1);
+              this.spawnBurst(_tmpBurstPos, 0xef4444, 14);
+              this.spawnPickupRing(_tmpBurstPos, 0xef4444, 1.8);
+            } else if (c.type === 'onion') {
+              this.sound.playWrongOrderBuzzer();
+              this.liveReactionMood = 'angry_onion';
+              this.liveReactionTimer = 1.65;
+              this.showBanner('NO ONIONS! -20%', 'bad', 1.0);
+              this.spawnBurst(_tmpBurstPos, 0xc084fc, 12);
+              this.spawnPickupRing(_tmpBurstPos, 0xc084fc, 1.7);
+            } else if (meta.category === 'bad') {
+              this.sound.playBadCollect();
+              this.liveReactionMood = 'angry_rotten';
+              this.liveReactionTimer = 1.75;
+              this.showBanner(`${meta.name}! -20%`, 'bad', 0.95);
+              this.spawnBurst(_tmpBurstPos, 0x84cc16, 12);
+              this.spawnPickupRing(_tmpBurstPos, 0x84cc16, 1.6);
+            } else {
+              this.sound.playWrongOrderBuzzer();
+              this.liveReactionMood = 'angry_wrong';
+              this.liveReactionTimer = 1.65;
+              this.showBanner(`Wrong: ${meta.name}! -20%`, 'bad', 0.95);
+              this.spawnBurst(_tmpBurstPos, 0xf97316, 12);
+              this.spawnPickupRing(_tmpBurstPos, 0xf97316, 1.6);
+            }
+          }
         } else {
-          const itemColor = new THREE.Color(meta.color).getHex();
-          this.showBanner(`+1 ${meta.name}`, 'good', 0.7);
-          this.spawnBurst(_tmpBurstPos, itemColor, 8);
-          this.spawnPickupRing(_tmpBurstPos, itemColor, 1.6);
+          this.addIngredientToStack(c.type, false, 0.14);
+          this.spawnFlyingIngredient(c.type, c.x, 0.34, c.z);
+          this.sound.playCollect(this.stackedItems.length, c.type);
+
+          if (prevMissionTarget) {
+            this.happiness = clamp(this.happiness + 10, 0, 100);
+            this.sound.playHappySparkle();
+            this.liveReactionMood = 'happy';
+            this.liveReactionTimer = 1.05;
+          }
+
+          if (
+            prevMissionTarget &&
+            !prevMissionTarget.completed &&
+            prevMissionTarget.remaining === 1
+          ) {
+            this.sound.playCustomerGiggle();
+            this.showBanner(`${meta.name} Goal Done!`, 'special', 0.95);
+            this.spawnBurst(_tmpBurstPos, 0xfde047, 14);
+            this.spawnPickupRing(_tmpBurstPos, 0xfde047, 2.25);
+          } else if (!this.hugeSurprisedTriggered && this.stackedItems.length >= 12) {
+            this.hugeSurprisedTriggered = true;
+            this.sound.playHugeSurprise();
+            this.liveReactionMood = 'surprised';
+            this.liveReactionTimer = 1.25;
+            this.showBanner('MEGA TOWER!', 'special', 0.95);
+            this.spawnBurst(_tmpBurstPos, 0xfde047, 14);
+            this.spawnPickupRing(_tmpBurstPos, 0xfde047, 2.1);
+          } else if (meta.category === 'special') {
+            this.showBanner(`+${meta.points} ${meta.name}!`, 'special', 0.85);
+            this.spawnBurst(_tmpBurstPos, 0xfde047, 12);
+            this.spawnPickupRing(_tmpBurstPos, 0xfde047, 2.0);
+          } else {
+            const itemColor = new THREE.Color(meta.color).getHex();
+            this.showBanner(`+1 ${meta.name}`, 'good', 0.7);
+            this.spawnBurst(_tmpBurstPos, itemColor, 8);
+            this.spawnPickupRing(_tmpBurstPos, itemColor, 1.6);
+          }
         }
         this.emitHud();
       }
@@ -2298,14 +2932,14 @@ export class SandwichEngine {
       const anim = o.mesh.getObjectByName('animatedPart');
       if (anim) {
         if (o.type === 'blade') {
-          anim.rotation.z -= dt * 8.5;
+          anim.rotation.z -= dt * 6.8;
         } else if (o.type === 'knife') {
-          anim.rotation.z = Math.sin(this.elapsedTime * 3.4 + o.phase) * 0.72;
+          anim.rotation.z = Math.sin(this.elapsedTime * 2.75 + o.phase) * 0.72;
         } else if (o.type === 'spinner') {
-          anim.rotation.y += dt * 4.2;
+          anim.rotation.y += dt * 3.4;
         } else if (o.type === 'crusher') {
           // Cycles cleanly between lowered (y ~ 0.6) and raised (y ~ 2.05)
-          const cycle = (Math.sin(this.elapsedTime * 3.1 + o.phase) + 1) * 0.5;
+          const cycle = (Math.sin(this.elapsedTime * 2.5 + o.phase) + 1) * 0.5;
           anim.position.y = 0.58 + cycle * 1.48;
         } else if (o.type === 'fire') {
           for (let fi = 0; fi < anim.children.length; fi++) {
@@ -2316,6 +2950,19 @@ export class SandwichEngine {
             fWrap.rotation.z = wave2 * 0.12;
           }
         }
+      }
+
+      if (
+        !o.hit &&
+        !o.warned &&
+        this.obstacleWarningCooldown <= 0 &&
+        o.z < this.playerZ - 1.5 &&
+        o.z > this.playerZ - 10.5 &&
+        Math.abs(this.playerX - o.x) < o.width * 0.85 + 0.55
+      ) {
+        o.warned = true;
+        this.obstacleWarningCooldown = 1.2;
+        this.sound.playNearObstacleWarning();
       }
 
       if (!o.hit && this.invulnTimer <= 0 && Math.abs(this.playerZ - o.z) < 0.75 && Math.abs(this.playerX - o.x) < o.width * 0.62) {
@@ -2340,6 +2987,15 @@ export class SandwichEngine {
           this.score = Math.max(0, this.score - 30);
           this.showBanner('Rotten Slop! -20% Quality', 'bad');
           this.spawnBurst(new THREE.Vector3(this.playerX, 0.6, this.playerZ), 0x65a30d, 14);
+        } else if (o.type === 'spilled_sauce') {
+          this.sound.playBadCollect();
+          this.qualityPercent = clamp(this.qualityPercent - 15, 0, 100);
+          this.score = Math.max(0, this.score - 25);
+          if (this.stackedItems.length > 0) {
+            this.removeTopIngredients(1);
+          }
+          this.showBanner('Slipped in Sauce! -15% Quality', 'bad');
+          this.spawnBurst(new THREE.Vector3(this.playerX, 0.4, this.playerZ), 0x7f1d1d, 14);
         } else {
           this.sound.playHit();
           const cutAmount = o.type === 'crusher' || o.type === 'wall' ? 3 : 2;
@@ -2352,6 +3008,17 @@ export class SandwichEngine {
           const lost = this.removeTopIngredients(cutAmount);
           this.qualityPercent = clamp(this.qualityPercent - 10, 0, 100);
           this.showBanner(`-${lost} Ingredients!`, 'bad');
+        }
+      } else if (!o.hit && !o.avoidedReacted && this.playerZ < o.z - 0.85) {
+        o.avoidedReacted = true;
+        if (
+          Math.abs(this.playerX - o.x) < 2.25 &&
+          (this.liveReactionTimer <= 0 ||
+            this.liveReactionMood === 'happy' ||
+            this.liveReactionMood === 'surprised')
+        ) {
+          this.liveReactionMood = 'surprised';
+          this.liveReactionTimer = 0.85;
         }
       }
     }
@@ -2398,6 +3065,8 @@ export class SandwichEngine {
       this.finishTimer = 0;
       this.finishBiteIndex = 0;
       this.playerVelX = 0;
+      this.topBread.visible = true;
+      this.topBreadDropOffset = 1.35;
       this.deliveredStackCount = this.stackedItems.length;
       this.deliveredHeight = this.topBreadY;
       this.sandwichStackGroup.visible = true;
@@ -2408,26 +3077,27 @@ export class SandwichEngine {
     // Animate Giant Hungry Man noticing, eye-tracking, blinking & opening mouth as sandwich nears!
     this.animateApproachingCustomer(dt);
 
-    // Update Follow Camera: keeps sandwich in lower-middle view while showing plenty of track ahead
+    // Smooth third-person forward-facing camera: continuous visibility of sandwich in foreground & customer ahead
     this.runIntroTimer += dt;
-    const stackCamLift = Math.min(this.currentFillHeight * 0.42, 2.4);
-    const boostBack = this.boostTimer > 0 ? 0.68 : 0;
+    const stackH = this.topBreadY + 0.24;
+    const portraitPull = this.camera.aspect < 1.0 ? (1.0 - this.camera.aspect) * 2.5 : 0;
+    const boostBack = this.boostTimer > 0 ? 0.35 : 0;
     _tmpCamPos.set(
-      this.playerX * 0.52,
-      4.55 + stackCamLift - this.camLandDip,
-      this.playerZ + 7.45 + stackCamLift * 0.5 + boostBack,
+      this.playerX * 0.45,
+      3.85 + Math.min(stackH * 0.56, 3.3) + portraitPull * 0.35 - this.camLandDip,
+      this.playerZ + 8.6 + Math.min(stackH * 0.92, 5.0) + portraitPull + boostBack,
     );
     _tmpCamLook.set(
-      this.playerX * 0.3,
-      1.6 + stackCamLift * 0.52 - this.camLandDip * 0.35,
-      this.playerZ - 8.6,
+      this.playerX * 0.25,
+      1.4 + Math.min(stackH * 0.46, 2.7) - this.camLandDip * 0.3,
+      this.playerZ - 15.0,
     );
 
-    const camFollowSpeed = this.runIntroTimer < 0.85 ? 5.2 : 10.5;
+    const camFollowSpeed = this.runIntroTimer < 0.85 ? 6.5 : 10.5;
     this.camPos.lerp(_tmpCamPos, 1 - Math.exp(-camFollowSpeed * dt));
     this.camLook.lerp(_tmpCamLook, 1 - Math.exp(-camFollowSpeed * dt));
 
-    const targetFov = this.boostTimer > 0 ? 60 : 52;
+    const targetFov = this.boostTimer > 0 ? 52 : 50;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = damp(this.camera.fov, targetFov, 7, dt);
       this.camera.updateProjectionMatrix();
@@ -2458,6 +3128,8 @@ export class SandwichEngine {
     this.rimLight.target.position.set(this.playerX, 0, this.playerZ - 2);
     this.rimLight.target.updateMatrixWorld();
 
+    this.updateMouthScreenPosition();
+
     this.hudEmitAccum += dt;
     if (this.hudEmitAccum >= 0.08) {
       this.hudEmitAccum = 0;
@@ -2465,10 +3137,24 @@ export class SandwichEngine {
     }
   }
 
+  private updateGiantCustomerHorizonScale(bounceY: number): void {
+    if (!this.customerGroup) return;
+    const distToFinish = Math.max(0, this.playerZ - -this.totalDistance);
+    const farScale = 3.4 + distToFinish * 0.064;
+    this.customerGroup.scale.setScalar(farScale);
+    this.customerGroup.position.set(
+      0,
+      -0.92 * farScale + bounceY,
+      -10.5 - (farScale - 3.4) * 1.6,
+    );
+  }
+
   private animateApproachingCustomer(dt: number): void {
     if (!this.customerGroup) return;
     const head = this.customerGroup.getObjectByName('customerHead');
     const jawGroup = head?.getObjectByName('jawGroup');
+    const leftEye = head?.getObjectByName('leftEye');
+    const rightEye = head?.getObjectByName('rightEye');
     const leftGaze = head?.getObjectByName('leftGaze');
     const rightGaze = head?.getObjectByName('rightGaze');
     const leftUpperLid = head?.getObjectByName('leftUpperLid');
@@ -2477,8 +3163,17 @@ export class SandwichEngine {
     const rightLowerLid = head?.getObjectByName('rightLowerLid');
     const leftBrow = head?.getObjectByName('leftBrow');
     const rightBrow = head?.getObjectByName('rightBrow');
+    const leftCheek = head?.getObjectByName('leftCheek');
+    const rightCheek = head?.getObjectByName('rightCheek');
+    const upperLip = head?.getObjectByName('upperLip');
+    const lowerLip = jawGroup?.getObjectByName('lowerLip');
+    const wateryTearL = head?.getObjectByName('wateryTearL');
+    const wateryTearR = head?.getObjectByName('wateryTearR');
     const leftArm = this.customerGroup.getObjectByName('leftArm');
     const thumbsArm = this.customerGroup.getObjectByName('thumbsUpArm');
+    const steamGroup = head?.getObjectByName('steamGroup');
+    const sweatGroup = head?.getObjectByName('sweatGroup');
+    const flameGroup = head?.getObjectByName('flameGroup');
 
     // Natural periodic eye blinking
     this.blinkTimer -= dt;
@@ -2500,18 +3195,12 @@ export class SandwichEngine {
     const distToFinish = Math.max(0, this.playerZ - -this.totalDistance);
     const excitement = clamp(1 - distToFinish / 65, 0, 1);
 
-    // Subtle hungry bounce & anticipation
-    this.customerGroup.position.y = Math.abs(Math.sin(this.elapsedTime * (2.6 + excitement * 2.5))) * (0.06 + excitement * 0.1);
+    const bounceY = Math.abs(Math.sin(this.elapsedTime * (2.6 + excitement * 2.2))) * (0.1 + excitement * 0.18);
+    this.updateGiantCustomerHorizonScale(bounceY);
 
-    if (head) {
-      const targetHeadYaw = clamp(this.playerX * 0.075, -0.24, 0.24) * excitement;
-      head.rotation.y = damp(head.rotation.y, targetHeadYaw, 7, dt);
-      head.rotation.x = damp(head.rotation.x, 0.04 + excitement * 0.06, 6, dt);
-    }
-
-    // Pupils track the approaching sandwich across lanes!
-    const gazeYaw = clamp(this.playerX * 0.14, -0.35, 0.35) * (0.25 + excitement * 0.75);
-    const gazePitch = 0.08 + (1 - excitement) * 0.12;
+    // Big dark pupils track the approaching sandwich across left/center/right lanes
+    const gazeYaw = clamp(this.playerX * 0.14, -0.35, 0.35) * (0.3 + excitement * 0.7);
+    const gazePitch = 0.12 + excitement * 0.12;
     if (leftGaze) {
       leftGaze.rotation.y = damp(leftGaze.rotation.y, gazeYaw, 10, dt);
       leftGaze.rotation.x = damp(leftGaze.rotation.x, gazePitch, 10, dt);
@@ -2521,22 +3210,164 @@ export class SandwichEngine {
       rightGaze.rotation.x = damp(rightGaze.rotation.x, gazePitch, 10, dt);
     }
 
-    // Eyebrows lift & arms wave eagerly as sandwich gets close
-    const browY = 0.82 + excitement * 0.1 + Math.sin(this.elapsedTime * 5) * 0.02;
-    if (leftBrow) leftBrow.position.y = browY;
-    if (rightBrow) rightBrow.position.y = browY;
+    // Live angry / surprised / happy mid-run reactions that smoothly recover to normal
+    const reacting = this.liveReactionTimer > 0 && this.liveReactionMood !== 'idle';
+    if (reacting && (this.liveReactionMood === 'angry_spicy' || this.liveReactionMood === 'angry_onion' || this.liveReactionMood === 'angry_rotten' || this.liveReactionMood === 'angry_wrong')) {
+      const isSpicy = this.liveReactionMood === 'angry_spicy';
+      const targetColor =
+        this.liveReactionMood === 'angry_rotten'
+          ? 0x84cc16
+          : 0xef4444;
+      if (this.customerHeadMat) {
+        this.customerHeadMat.color.lerp(new THREE.Color(targetColor), 1 - Math.exp(-12 * dt));
+      }
+      const wideEye = isSpicy ? 1.36 : 1.24;
+      if (leftEye) leftEye.scale.setScalar(wideEye);
+      if (rightEye) rightEye.scale.setScalar(wideEye);
+      if (wateryTearL) wateryTearL.visible = false;
+      if (wateryTearR) wateryTearR.visible = false;
+      if (leftBrow) {
+        leftBrow.position.y = 0.84;
+        leftBrow.rotation.z = Math.PI / 2 - 0.36;
+      }
+      if (rightBrow) {
+        rightBrow.position.y = 0.84;
+        rightBrow.rotation.z = Math.PI / 2 + 0.36;
+      }
+      if (upperLip) upperLip.scale.set(0.92, 0.85, 1);
+      if (lowerLip) lowerLip.scale.set(0.92, 1.15, 1);
+      if (leftCheek) leftCheek.scale.set(1.18, 0.78, 0.5);
+      if (rightCheek) rightCheek.scale.set(1.18, 0.78, 0.5);
+      if (head) {
+        head.rotation.y = Math.sin(this.elapsedTime * 18) * 0.2;
+        head.rotation.x = -0.05;
+      }
+      if (jawGroup) {
+        jawGroup.rotation.x = damp(jawGroup.rotation.x, 0.76 + Math.sin(this.elapsedTime * 14) * 0.08, 12, dt);
+      }
+      if (steamGroup) {
+        steamGroup.visible = isSpicy;
+        steamGroup.position.y = Math.sin(this.elapsedTime * 12) * 0.14;
+        steamGroup.rotation.y = Math.sin(this.elapsedTime * 8) * 0.12;
+      }
+      if (sweatGroup) {
+        sweatGroup.visible = isSpicy;
+        sweatGroup.position.y = -Math.abs(Math.sin(this.elapsedTime * 8)) * 0.12;
+      }
+      if (flameGroup) {
+        flameGroup.visible = isSpicy;
+        for (let fi = 0; fi < flameGroup.children.length; fi++) {
+          const fw = flameGroup.children[fi];
+          const fWave = Math.sin(this.elapsedTime * 16 + fi * 1.4);
+          fw.scale.set(0.9 + fWave * 0.18, 0.86 + fWave * 0.28, 0.9);
+        }
+      }
+      if (leftArm) leftArm.rotation.z = damp(leftArm.rotation.z, -1.6 + Math.sin(this.elapsedTime * 16) * 0.4, 10, dt);
+      if (thumbsArm) thumbsArm.rotation.z = damp(thumbsArm.rotation.z, 1.6 - Math.sin(this.elapsedTime * 16) * 0.4, 10, dt);
+      return;
+    }
+
+    if (steamGroup) steamGroup.visible = false;
+    if (sweatGroup) sweatGroup.visible = false;
+    if (flameGroup) flameGroup.visible = false;
+
+    if (reacting && this.liveReactionMood === 'surprised') {
+      if (wateryTearL) wateryTearL.visible = false;
+      if (wateryTearR) wateryTearR.visible = false;
+      if (this.customerHeadMat) {
+        this.customerHeadMat.color.lerp(new THREE.Color(this.customerBaseSkinHex), 1 - Math.exp(-8 * dt));
+      }
+      if (leftEye) leftEye.scale.setScalar(1.42);
+      if (rightEye) rightEye.scale.setScalar(1.42);
+      if (leftUpperLid) leftUpperLid.rotation.x = -Math.PI * 0.62;
+      if (rightUpperLid) rightUpperLid.rotation.x = -Math.PI * 0.62;
+      if (leftLowerLid) leftLowerLid.rotation.x = Math.PI * 0.56;
+      if (rightLowerLid) rightLowerLid.rotation.x = Math.PI * 0.56;
+      if (leftBrow) {
+        leftBrow.position.y = 1.18;
+        leftBrow.rotation.z = Math.PI / 2 + 0.12;
+      }
+      if (rightBrow) {
+        rightBrow.position.y = 1.18;
+        rightBrow.rotation.z = Math.PI / 2 - 0.12;
+      }
+      if (upperLip) upperLip.scale.set(1.08, 1.18, 1);
+      if (lowerLip) lowerLip.scale.set(1.08, 1.18, 1);
+      if (leftCheek) leftCheek.scale.set(1.24, 0.82, 0.52);
+      if (rightCheek) rightCheek.scale.set(1.24, 0.82, 0.52);
+      if (head) {
+        head.rotation.y = damp(head.rotation.y, clamp(this.playerX * 0.1, -0.25, 0.25), 10, dt);
+        head.rotation.x = damp(head.rotation.x, -0.06, 10, dt);
+      }
+      if (jawGroup) {
+        jawGroup.rotation.x = damp(jawGroup.rotation.x, 0.68, 14, dt);
+      }
+      if (leftArm) leftArm.rotation.z = damp(leftArm.rotation.z, -1.25, 10, dt);
+      if (thumbsArm) thumbsArm.rotation.z = damp(thumbsArm.rotation.z, 1.25, 10, dt);
+      return;
+    }
+
+    const isHappyReact = this.liveReactionMood === 'happy' && reacting;
+    if (wateryTearL) {
+      wateryTearL.visible = !isHappyReact;
+      const tearPulse = 1 + Math.sin(this.elapsedTime * 5) * 0.14;
+      wateryTearL.scale.set(1.3 * tearPulse, 0.72 * tearPulse, 0.8);
+    }
+    if (wateryTearR) {
+      wateryTearR.visible = !isHappyReact;
+      const tearPulse = 1 + Math.sin(this.elapsedTime * 5 + 0.5) * 0.14;
+      wateryTearR.scale.set(1.3 * tearPulse, 0.72 * tearPulse, 0.8);
+    }
+    if (upperLip) {
+      upperLip.scale.set(isHappyReact ? 1.15 : 1.0, isHappyReact ? 0.92 : 1.0, 1);
+    }
+    if (lowerLip) {
+      lowerLip.scale.set(isHappyReact ? 1.15 : 1.0, isHappyReact ? 0.94 : 1.0, 1);
+    }
+    if (leftCheek) {
+      leftCheek.scale.set(isHappyReact ? 1.32 : 1.24, isHappyReact ? 0.9 : 0.82, 0.52);
+    }
+    if (rightCheek) {
+      rightCheek.scale.set(isHappyReact ? 1.32 : 1.24, isHappyReact ? 0.9 : 0.82, 0.52);
+    }
+    if (leftEye) leftEye.scale.setScalar(isHappyReact ? 1.08 : 1.0);
+    if (rightEye) rightEye.scale.setScalar(isHappyReact ? 1.08 : 1.0);
+    if (this.customerHeadMat) {
+      this.customerHeadMat.color.lerp(new THREE.Color(this.customerBaseSkinHex), 1 - Math.exp(-6 * dt));
+    }
+
+    if (head) {
+      const happyNod = isHappyReact ? Math.sin(this.elapsedTime * 12) * 0.08 : 0;
+      const targetHeadYaw = clamp(this.playerX * 0.075, -0.24, 0.24) * excitement;
+      head.rotation.y = damp(head.rotation.y, targetHeadYaw, 7, dt);
+      head.rotation.x = damp(head.rotation.x, 0.05 + excitement * 0.06 + happyNod, 6, dt);
+    }
+
+    const happyBoost = isHappyReact ? 0.08 : 0;
+    const browY = 0.96 + excitement * 0.08 + happyBoost + Math.sin(this.elapsedTime * 5) * 0.02;
+    if (leftBrow) {
+      leftBrow.position.y = browY;
+      leftBrow.rotation.z = damp(leftBrow.rotation.z, Math.PI / 2 + happyBoost, 10, dt);
+    }
+    if (rightBrow) {
+      rightBrow.position.y = browY;
+      rightBrow.rotation.z = damp(rightBrow.rotation.z, Math.PI / 2 - happyBoost, 10, dt);
+    }
 
     if (jawGroup) {
-      const closeGap = clamp(1 - distToFinish / 34, 0, 1);
-      const eagerChomp = 0.12 + Math.abs(Math.sin(this.elapsedTime * 4.5)) * 0.1;
-      const targetJaw = THREE.MathUtils.lerp(eagerChomp, 0.56, closeGap);
-      jawGroup.rotation.x = damp(jawGroup.rotation.x, targetJaw, 8, dt);
+      const closeGap = clamp(1 - distToFinish / 38, 0, 1);
+      const hungryIdleOpen = isHappyReact
+        ? 0.44 + Math.abs(Math.sin(this.elapsedTime * 12)) * 0.22
+        : 0.54 + Math.sin(this.elapsedTime * 3.8) * 0.05;
+      const targetJaw = THREE.MathUtils.lerp(hungryIdleOpen, 0.74, closeGap);
+      jawGroup.rotation.x = damp(jawGroup.rotation.x, targetJaw, 10, dt);
     }
 
     if (leftArm && thumbsArm) {
       const wave = Math.sin(this.elapsedTime * 6.5) * 0.28 * excitement;
-      leftArm.rotation.z = damp(leftArm.rotation.z, -0.35 - excitement * 0.55 + wave, 8, dt);
-      thumbsArm.rotation.z = damp(thumbsArm.rotation.z, 0.35 + excitement * 0.55 - wave, 8, dt);
+      const cheerOffset = isHappyReact ? 0.45 : 0;
+      leftArm.rotation.z = damp(leftArm.rotation.z, -0.35 - excitement * 0.55 - cheerOffset + wave, 8, dt);
+      thumbsArm.rotation.z = damp(thumbsArm.rotation.z, 0.35 + excitement * 0.55 + cheerOffset - wave, 8, dt);
     }
   }
 
@@ -2555,6 +3386,15 @@ export class SandwichEngine {
     const rightLowerLid = head?.getObjectByName('rightLowerLid');
     const leftBrow = head?.getObjectByName('leftBrow');
     const rightBrow = head?.getObjectByName('rightBrow');
+    const leftCheek = head?.getObjectByName('leftCheek');
+    const rightCheek = head?.getObjectByName('rightCheek');
+    const upperLip = head?.getObjectByName('upperLip');
+    const lowerLip = jawGroup?.getObjectByName('lowerLip');
+    const wateryTearL = head?.getObjectByName('wateryTearL');
+    const wateryTearR = head?.getObjectByName('wateryTearR');
+    const steamGroup = head?.getObjectByName('steamGroup');
+    const sweatGroup = head?.getObjectByName('sweatGroup');
+    const flameGroup = head?.getObjectByName('flameGroup');
     const leftArm = this.customerGroup.getObjectByName('leftArm');
     const thumbsArm = this.customerGroup.getObjectByName('thumbsUpArm');
     const mouthAnchor = head?.getObjectByName('mouthAnchor');
@@ -2571,6 +3411,8 @@ export class SandwichEngine {
     if (rightGaze) {
       rightGaze.rotation.set(0, 0, 0);
     }
+    if (wateryTearL) wateryTearL.visible = false;
+    if (wateryTearR) wateryTearR.visible = false;
 
     if (this.pendingReaction === 'spicy') {
       if (this.customerHeadMat) this.customerHeadMat.color.setHex(0xef4444);
@@ -2588,6 +3430,25 @@ export class SandwichEngine {
         rightBrow.position.y = 0.88;
         rightBrow.rotation.z = Math.PI / 2 + 0.34;
       }
+      if (upperLip) upperLip.scale.set(0.95, 1.08, 1);
+      if (lowerLip) lowerLip.scale.set(0.95, 1.15, 1);
+      if (steamGroup) {
+        steamGroup.visible = true;
+        steamGroup.position.y = Math.sin(tClock * 12) * 0.14;
+        steamGroup.rotation.y = Math.sin(tClock * 8) * 0.12;
+      }
+      if (sweatGroup) {
+        sweatGroup.visible = true;
+        sweatGroup.position.y = -Math.abs(Math.sin(tClock * 9)) * 0.14;
+      }
+      if (flameGroup) {
+        flameGroup.visible = true;
+        for (let fi = 0; fi < flameGroup.children.length; fi++) {
+          const fw = flameGroup.children[fi];
+          const fWave = Math.sin(tClock * 18 + fi * 1.4);
+          fw.scale.set(0.92 + fWave * 0.2, 0.88 + fWave * 0.3, 0.92);
+        }
+      }
       if (jawGroup) jawGroup.rotation.x = 0.66 + Math.sin(tClock * 16) * 0.06;
       if (tongue) {
         tongue.position.z = 0.88;
@@ -2603,6 +3464,9 @@ export class SandwichEngine {
         this.spawnBurst(_tmpMouthPos, Math.random() < 0.5 ? 0xef4444 : 0xf97316, 2, 2.8);
       }
     } else if (this.pendingReaction === 'rotten') {
+      if (steamGroup) steamGroup.visible = false;
+      if (sweatGroup) sweatGroup.visible = false;
+      if (flameGroup) flameGroup.visible = false;
       if (this.customerHeadMat) this.customerHeadMat.color.setHex(0x84cc16);
       if (leftUpperLid) leftUpperLid.rotation.x = -Math.PI * 0.14;
       if (rightUpperLid) rightUpperLid.rotation.x = -Math.PI * 0.14;
@@ -2616,6 +3480,8 @@ export class SandwichEngine {
         rightBrow.position.y = 0.78;
         rightBrow.rotation.z = Math.PI / 2 + 0.35;
       }
+      if (upperLip) upperLip.scale.set(0.88, 0.86, 1);
+      if (lowerLip) lowerLip.scale.set(0.88, 1.14, 1);
       if (jawGroup) jawGroup.rotation.x = 0.34 + Math.sin(tClock * 9) * 0.08;
       if (tongue) {
         tongue.position.z = 0.82;
@@ -2628,6 +3494,9 @@ export class SandwichEngine {
         this.spawnBurst(_tmpMouthPos, 0x65a30d, 2, 1.8);
       }
     } else if (this.pendingReaction === 'small') {
+      if (steamGroup) steamGroup.visible = false;
+      if (sweatGroup) sweatGroup.visible = false;
+      if (flameGroup) flameGroup.visible = false;
       if (this.customerHeadMat) this.customerHeadMat.color.setHex(this.customerBaseSkinHex);
       if (leftUpperLid) leftUpperLid.rotation.x = -Math.PI * 0.22;
       if (rightUpperLid) rightUpperLid.rotation.x = -Math.PI * 0.22;
@@ -2641,34 +3510,46 @@ export class SandwichEngine {
         rightBrow.position.y = 0.78;
         rightBrow.rotation.z = Math.PI / 2 - 0.28;
       }
+      if (upperLip) upperLip.scale.set(0.9, 0.9, 1);
+      if (lowerLip) lowerLip.scale.set(0.9, 1.1, 1);
       if (jawGroup) jawGroup.rotation.x = 0.08;
       if (head) head.rotation.x = 0.22 + Math.sin(tClock * 2.5) * 0.04;
       if (leftArm) leftArm.rotation.x = 0.22;
       if (thumbsArm) thumbsArm.rotation.x = 0.22;
     } else {
       // Perfect, Craving-Matched, or Huge delighted celebration!
+      if (steamGroup) steamGroup.visible = false;
+      if (sweatGroup) sweatGroup.visible = false;
+      if (flameGroup) flameGroup.visible = false;
       if (this.customerHeadMat) this.customerHeadMat.color.setHex(this.customerBaseSkinHex);
       const isBigCheer =
         this.pendingReaction === 'huge' || this.pendingReaction === 'craving';
-      this.customerGroup.position.y =
-        Math.abs(Math.sin(tClock * 7.5)) * (isBigCheer ? 0.34 : 0.22);
+      this.updateGiantCustomerHorizonScale(
+        Math.abs(Math.sin(tClock * 7.5)) * (isBigCheer ? 0.55 : 0.35),
+      );
+      if (leftEye) leftEye.scale.setScalar(isBigCheer ? 1.28 : 1.1);
+      if (rightEye) rightEye.scale.setScalar(isBigCheer ? 1.28 : 1.1);
       if (leftUpperLid) leftUpperLid.rotation.x = -Math.PI * 0.44;
       if (rightUpperLid) rightUpperLid.rotation.x = -Math.PI * 0.44;
       if (leftLowerLid) leftLowerLid.rotation.x = Math.PI * 0.32;
       if (rightLowerLid) rightLowerLid.rotation.x = Math.PI * 0.32;
       if (leftBrow) {
-        leftBrow.position.y = 0.92 + Math.sin(tClock * 8) * 0.03;
-        leftBrow.rotation.z = Math.PI / 2 + 0.08;
+        leftBrow.position.y = 1.04 + Math.sin(tClock * 8) * 0.03;
+        leftBrow.rotation.z = Math.PI / 2 + 0.1;
       }
       if (rightBrow) {
-        rightBrow.position.y = 0.92 + Math.sin(tClock * 8) * 0.03;
-        rightBrow.rotation.z = Math.PI / 2 - 0.08;
+        rightBrow.position.y = 1.04 + Math.sin(tClock * 8) * 0.03;
+        rightBrow.rotation.z = Math.PI / 2 - 0.1;
       }
+      if (upperLip) upperLip.scale.set(1.16, 0.92, 1);
+      if (lowerLip) lowerLip.scale.set(1.16, 0.94, 1);
+      if (leftCheek) leftCheek.scale.set(1.34, 0.92, 0.54);
+      if (rightCheek) rightCheek.scale.set(1.34, 0.92, 0.54);
       if (head) {
         head.rotation.x = -0.06 + Math.sin(tClock * 7.5) * 0.06;
         head.rotation.y = Math.sin(tClock * 3.2) * 0.14;
       }
-      if (jawGroup) jawGroup.rotation.x = (isBigCheer ? 0.46 : 0.34) + Math.sin(tClock * 10) * 0.05;
+      if (jawGroup) jawGroup.rotation.x = (isBigCheer ? 0.52 : 0.38) + Math.sin(tClock * 10) * 0.06;
       if (thumbsArm) thumbsArm.rotation.z = 2.45 + Math.sin(tClock * 8) * 0.16;
       if (leftArm) {
         leftArm.rotation.z = isBigCheer ? -2.45 - Math.sin(tClock * 8) * 0.16 : -0.65;
@@ -2679,7 +3560,8 @@ export class SandwichEngine {
   private updateFinishSequence(dt: number): void {
     this.finishTimer += dt;
     const finishZ = -this.totalDistance;
-    const plateZ = finishZ - 3.5;
+    const approachZ = finishZ - 1.4;
+    this.updateGiantCustomerHorizonScale(0);
 
     const head = this.customerGroup?.getObjectByName('customerHead');
     const jawGroup = head?.getObjectByName('jawGroup');
@@ -2702,23 +3584,25 @@ export class SandwichEngine {
     if (mouthAnchor) {
       mouthAnchor.getWorldPosition(_tmpMouthPos);
     } else {
-      _tmpMouthPos.set(0, 3.96, finishZ - 4.96);
+      _tmpMouthPos.set(0, 4.83, finishZ - 4.79);
     }
     const mouthTarget = _tmpMouthPos;
 
-    // Smooth cinematic camera moving closer to the Giant Hungry Man's face
+    // Smooth camera zoom toward the Giant Hungry Man's face as sandwich enters his mouth
+    const finishPortraitPull = this.camera.aspect < 1.0 ? (1.0 - this.camera.aspect) * 3.0 : 0;
+    const finishStackPull = Math.min(this.deliveredHeight * 0.4, 1.8);
     if (this.finishPhase === 'approach') {
-      _tmpCamPos.set(2.35, 4.05, finishZ - 0.15);
-      _tmpCamLook.set(0, 3.25, finishZ - 5.4);
+      _tmpCamPos.set(1.55, 5.2 + finishStackPull * 0.35, finishZ + 11.4 + finishPortraitPull + finishStackPull);
+      _tmpCamLook.set(0, 5.45 + finishStackPull * 0.25, finishZ - 6.2);
     } else if (this.finishPhase === 'lift' || this.finishPhase === 'eat_bites') {
-      _tmpCamPos.set(1.75, 4.35, finishZ - 1.55);
-      _tmpCamLook.set(0, 3.85, finishZ - 5.35);
+      _tmpCamPos.set(1.25, 6.25, finishZ + 8.6 + finishPortraitPull + finishStackPull * 0.4);
+      _tmpCamLook.set(0, 5.95, finishZ - 7.8);
     } else if (this.finishPhase === 'chew') {
-      _tmpCamPos.set(1.55, 4.42, finishZ - 1.45);
-      _tmpCamLook.set(0, 4.05, finishZ - 5.65);
+      _tmpCamPos.set(1.1, 6.55, finishZ + 7.8 + finishPortraitPull);
+      _tmpCamLook.set(0, 6.25, finishZ - 8.4);
     } else {
-      _tmpCamPos.set(1.9, 4.35, finishZ - 1.15);
-      _tmpCamLook.set(0, 3.75, finishZ - 5.85);
+      _tmpCamPos.set(1.2, 6.45, finishZ + 8.0 + finishPortraitPull);
+      _tmpCamLook.set(0, 6.15, finishZ - 8.2);
     }
 
     this.camPos.lerp(_tmpCamPos, 1 - Math.exp(-5.0 * dt));
@@ -2729,54 +3613,61 @@ export class SandwichEngine {
       this.camera.fov = damp(this.camera.fov, 47, 6, dt);
       this.camera.updateProjectionMatrix();
     }
-    this.dirLight.position.set(10, 20, finishZ + 8);
-    this.dirLight.target.position.set(0, 2.8, finishZ - 5.2);
+    this.dirLight.position.set(12, 22, finishZ + 12);
+    this.dirLight.target.position.set(0, 5.5, finishZ - 7.5);
     this.dirLight.target.updateMatrixWorld();
 
     if (this.finishPhase === 'approach') {
-      // Slide sandwich onto the serving plate while giant man tracks it & opens mouth wide
-      const t = clamp(this.finishTimer / 0.78, 0, 1);
+      // 1 & 2. Drop top bread slice cleanly onto the finished stack & customer opens mouth wider
+      const t = clamp(this.finishTimer / 0.72, 0, 1);
+      const prevDrop = this.topBreadDropOffset;
+      this.topBreadDropOffset = THREE.MathUtils.lerp(1.35, 0, clamp(t * 1.45, 0, 1));
+      if (prevDrop > 0 && this.topBreadDropOffset <= 0) {
+        this.stackSquashVel = -0.95;
+        this.sound.playStackThud();
+      }
       this.playerRoot.position.set(
         THREE.MathUtils.lerp(this.playerX, 0, t),
-        THREE.MathUtils.lerp(this.playerY, 1.24, t) + Math.sin(t * Math.PI) * 0.45,
-        THREE.MathUtils.lerp(this.playerZ, plateZ, t),
+        THREE.MathUtils.lerp(this.playerY, 1.4, t) + Math.sin(t * Math.PI) * 0.4,
+        THREE.MathUtils.lerp(this.playerZ, approachZ, t),
       );
       this.sandwichStackGroup.rotation.z = damp(this.sandwichStackGroup.rotation.z, 0, 10, dt);
 
       if (head) head.rotation.y = damp(head.rotation.y, 0, 8, dt);
       if (leftGaze) {
         leftGaze.rotation.y = damp(leftGaze.rotation.y, 0, 10, dt);
-        leftGaze.rotation.x = THREE.MathUtils.lerp(0.14, 0.24, t);
+        leftGaze.rotation.x = THREE.MathUtils.lerp(0.24, 0.34, t);
       }
       if (rightGaze) {
         rightGaze.rotation.y = damp(rightGaze.rotation.y, 0, 10, dt);
-        rightGaze.rotation.x = THREE.MathUtils.lerp(0.14, 0.24, t);
+        rightGaze.rotation.x = THREE.MathUtils.lerp(0.24, 0.34, t);
       }
-      if (jawGroup) jawGroup.rotation.x = THREE.MathUtils.lerp(0.24, 0.64, t);
-      if (leftBrow) leftBrow.position.y = 0.88 + t * 0.06;
-      if (rightBrow) rightBrow.position.y = 0.88 + t * 0.06;
+      if (jawGroup) jawGroup.rotation.x = THREE.MathUtils.lerp(0.68, 0.84, t);
+      if (leftBrow) leftBrow.position.y = 0.98 + t * 0.06;
+      if (rightBrow) rightBrow.position.y = 0.98 + t * 0.06;
       if (leftArm) leftArm.rotation.x = -t * 0.75;
       if (thumbsArm) thumbsArm.rotation.x = -t * 0.75;
 
       if (t >= 1) {
+        this.topBreadDropOffset = 0;
         this.finishPhase = 'lift';
         this.finishTimer = 0;
       }
     } else if (this.finishPhase === 'lift') {
-      // Lift complete sandwich from counter platter up into his wide-open giant mouth
+      // 3 & 4. Sandwich moves directly toward his wide-open mouth as camera smoothly zooms in
       const t = clamp(this.finishTimer / 0.62, 0, 1);
-      const stackLiftOffset = Math.min(this.topBreadY * 0.4, 0.85);
+      const stackLiftOffset = Math.min(this.topBreadY * 0.32, 0.75);
       this.playerRoot.position.set(
         0,
-        THREE.MathUtils.lerp(1.24, mouthTarget.y - 0.28 - stackLiftOffset * 0.35, t),
-        THREE.MathUtils.lerp(plateZ, mouthTarget.z + 0.36, t),
+        THREE.MathUtils.lerp(1.4, mouthTarget.y - 0.55 - stackLiftOffset, t),
+        THREE.MathUtils.lerp(approachZ, mouthTarget.z + 0.85, t),
       );
-      this.sandwichStackGroup.rotation.x = THREE.MathUtils.lerp(0, 0.28, t);
-      this.sandwichStackGroup.scale.setScalar(THREE.MathUtils.lerp(1.0, 0.82, t));
+      this.sandwichStackGroup.rotation.x = THREE.MathUtils.lerp(0, 0.24, t);
+      this.sandwichStackGroup.scale.setScalar(THREE.MathUtils.lerp(1.0, 1.15, t));
 
-      if (leftGaze) leftGaze.rotation.x = THREE.MathUtils.lerp(0.24, 0.14, t);
-      if (rightGaze) rightGaze.rotation.x = THREE.MathUtils.lerp(0.24, 0.14, t);
-      if (jawGroup) jawGroup.rotation.x = 0.7;
+      if (leftGaze) leftGaze.rotation.x = THREE.MathUtils.lerp(0.34, 0.2, t);
+      if (rightGaze) rightGaze.rotation.x = THREE.MathUtils.lerp(0.34, 0.2, t);
+      if (jawGroup) jawGroup.rotation.x = 0.88;
       if (leftEye) leftEye.scale.setScalar(1.16);
       if (rightEye) rightEye.scale.setScalar(1.16);
 
@@ -2786,15 +3677,15 @@ export class SandwichEngine {
         this.finishBiteIndex = 0;
       }
     } else if (this.finishPhase === 'eat_bites') {
-      // Multi-bite consumption: 4 distinct chomps physically biting through real layers!
-      const biteDuration = 0.36;
+      // 5. Sandwich enters his dark mouth interior with chomping bites
+      const biteDuration = 0.34;
       const totalBites = 4;
       const biteIdx = Math.min(totalBites - 1, Math.floor(this.finishTimer / biteDuration));
       const localPhase = (this.finishTimer % biteDuration) / biteDuration;
 
       const jawOpen = Math.sin(localPhase * Math.PI);
-      if (jawGroup) jawGroup.rotation.x = 0.08 + (1 - jawOpen) * 0.62;
-      if (head) head.rotation.x = 0.1 - jawOpen * 0.14;
+      if (jawGroup) jawGroup.rotation.x = 0.16 + (1 - jawOpen) * 0.68;
+      if (head) head.rotation.x = 0.1 - jawOpen * 0.12;
 
       if (biteIdx >= this.finishBiteIndex) {
         this.finishBiteIndex = biteIdx + 1;
@@ -2820,23 +3711,23 @@ export class SandwichEngine {
       }
 
       const overallProgress = clamp(this.finishTimer / (biteDuration * totalBites), 0, 1);
-      this.playerRoot.position.z = THREE.MathUtils.lerp(mouthTarget.z + 0.36, mouthTarget.z - 0.08, overallProgress);
-      this.playerRoot.position.y = THREE.MathUtils.lerp(mouthTarget.y - 0.38, mouthTarget.y - 0.14, overallProgress);
+      this.playerRoot.position.z = THREE.MathUtils.lerp(mouthTarget.z + 0.85, mouthTarget.z - 0.55, overallProgress);
+      this.playerRoot.position.y = THREE.MathUtils.lerp(mouthTarget.y - 0.55, mouthTarget.y - 0.15, overallProgress);
 
       if (this.finishTimer >= biteDuration * totalBites) {
         this.finishPhase = 'chew';
         this.finishTimer = 0;
       }
     } else if (this.finishPhase === 'chew') {
-      const t = clamp(this.finishTimer / 0.72, 0, 1);
-      // Realistic rhythmic chewing (up-down + side-to-side + puffing rosy cheeks)
+      // 6. Rhythmic chewing animation with puffing cheeks
+      const t = clamp(this.finishTimer / 0.78, 0, 1);
       if (jawGroup) {
-        jawGroup.rotation.x = 0.06 + Math.abs(Math.sin(this.finishTimer * 18)) * 0.25;
+        jawGroup.rotation.x = 0.08 + Math.abs(Math.sin(this.finishTimer * 18)) * 0.28;
         jawGroup.rotation.y = Math.sin(this.finishTimer * 9) * 0.09;
       }
       const puff = 1 + Math.abs(Math.sin(this.finishTimer * 18)) * 0.28;
-      if (leftCheek) leftCheek.scale.set(1.22 * puff, 0.82 * puff, 0.62);
-      if (rightCheek) rightCheek.scale.set(1.22 * puff, 0.82 * puff, 0.62);
+      if (leftCheek) leftCheek.scale.set(1.24 * puff, 0.82 * puff, 0.62);
+      if (rightCheek) rightCheek.scale.set(1.24 * puff, 0.82 * puff, 0.62);
       if (leftUpperLid) leftUpperLid.rotation.x = -Math.PI * 0.22;
       if (rightUpperLid) rightUpperLid.rotation.x = -Math.PI * 0.22;
       if (leftLowerLid) leftLowerLid.rotation.x = Math.PI * 0.24;
@@ -2844,11 +3735,13 @@ export class SandwichEngine {
 
       if (t >= 1) {
         if (jawGroup) jawGroup.rotation.y = 0;
-        if (leftCheek) leftCheek.scale.set(1.22, 0.82, 0.52);
-        if (rightCheek) rightCheek.scale.set(1.22, 0.82, 0.52);
+        if (leftCheek) leftCheek.scale.set(1.24, 0.82, 0.52);
+        if (rightCheek) rightCheek.scale.set(1.24, 0.82, 0.52);
         this.finishPhase = 'react';
         this.finishTimer = 0;
         this.sound.playReaction(this.pendingReaction);
+        this.liveReactionTimer = 2.0;
+        this.emitHud();
 
         if (this.pendingReaction === 'spicy') {
           this.spawnBurst(mouthTarget, 0xef4444, 24, 3.2);
@@ -2867,7 +3760,7 @@ export class SandwichEngine {
     } else if (this.finishPhase === 'react') {
       this.animateCustomerReaction(dt, this.finishTimer);
 
-      if (this.finishTimer >= 1.55) {
+      if (this.finishTimer >= 1.45) {
         this.finishingActive = false;
         this.finalizeLevelVictory();
       }
@@ -2889,16 +3782,20 @@ export class SandwichEngine {
       const layer = this.stackedItems[i];
       if (layer.dropDelay > 0) {
         layer.dropDelay = Math.max(0, layer.dropDelay - dt);
-      } else if (layer.dropOffset > 0) {
-        layer.dropVel -= 22 * dt;
-        layer.dropOffset += layer.dropVel * dt;
-        if (layer.dropOffset <= 0) {
-          layer.dropOffset = 0;
-          layer.dropVel = 0;
-          layer.squashTimer = 0;
-          this.stackSquashVel = -0.75;
-          if (!this.finishingActive) {
-            this.sound.playStackThud();
+        layer.mesh.visible = false;
+      } else {
+        layer.mesh.visible = true;
+        if (layer.dropOffset > 0) {
+          layer.dropVel -= 22 * dt;
+          layer.dropOffset += layer.dropVel * dt;
+          if (layer.dropOffset <= 0) {
+            layer.dropOffset = 0;
+            layer.dropVel = 0;
+            layer.squashTimer = 0;
+            this.stackSquashVel = -0.75;
+            if (!this.finishingActive) {
+              this.sound.playStackThud();
+            }
           }
         }
       }
@@ -2954,7 +3851,11 @@ export class SandwichEngine {
     const topSwayX = lastLayer ? lastLayer.swayX * 1.06 : 0;
     const topSwayZ = lastLayer ? lastLayer.swayZ * 1.06 : 0;
     this.topBreadY = runningY;
-    this.topBread.position.set(topSwayX, runningY + this.topBreadBounce, topSwayZ);
+    this.topBread.position.set(
+      topSwayX,
+      runningY + this.topBreadBounce + this.topBreadDropOffset,
+      topSwayZ,
+    );
     this.topBread.rotation.z = -topSwayX * 0.34;
     this.topBread.rotation.x = topSwayZ * 0.28;
   }
@@ -2991,17 +3892,76 @@ export class SandwichEngine {
     }
   }
 
+  private spawnFlyingIngredient(type: IngredientType, x: number, y: number, z: number): void {
+    const mesh = createIngredientModel(type, this.palette);
+    mesh.position.set(x, y, z);
+    mesh.scale.setScalar(1.12);
+    this.scene.add(mesh);
+    this.flyingIngredients.push({
+      mesh,
+      startPos: new THREE.Vector3(x, y, z),
+      elapsed: 0,
+      duration: 0.16,
+    });
+  }
+
+  private updateFlyingIngredients(dt: number): void {
+    for (let i = this.flyingIngredients.length - 1; i >= 0; i--) {
+      const f = this.flyingIngredients[i];
+      f.elapsed += dt;
+      const t = clamp(f.elapsed / f.duration, 0, 1);
+      if (t >= 1) {
+        this.scene.remove(f.mesh);
+        f.mesh.traverse((obj) => {
+          if ((obj as THREE.Mesh).isMesh) {
+            (obj as THREE.Mesh).geometry.dispose();
+          }
+        });
+        this.flyingIngredients.splice(i, 1);
+        continue;
+      }
+      const targetY = this.playerRoot.position.y + this.topBreadY + 0.12;
+      const arc = Math.sin(t * Math.PI) * 0.72;
+      f.mesh.position.set(
+        THREE.MathUtils.lerp(f.startPos.x, this.playerRoot.position.x, t),
+        THREE.MathUtils.lerp(f.startPos.y, targetY, t) + arc,
+        THREE.MathUtils.lerp(f.startPos.z, this.playerRoot.position.z, t),
+      );
+      f.mesh.rotation.y += dt * 10;
+      f.mesh.scale.setScalar(THREE.MathUtils.lerp(1.12, 0.96, t));
+    }
+  }
+
   private emitHud(): void {
     const totalObstacles = this.obstacles.length + this.gaps.length;
     const obstaclesAvoided = Math.max(0, totalObstacles - this.obstaclesHit);
     this.onHudUpdate({
       status: this.status,
       mode: this.mode,
+      musicEnabled: this.musicEnabled,
+      sfxEnabled: this.sfxEnabled,
+      masterVolume: this.masterVolume,
       graphicsQuality: this.graphicsQuality,
       level: this.level,
       levelTitle: this.levelConfig.title,
+      difficulty: this.levelConfig.difficulty,
       customerName: this.levelConfig.customer.name,
+      personalityTag: this.levelConfig.customer.personalityTag,
       customerCraving: this.levelConfig.customer.cravingLabel,
+      dialogue: '',
+      introActive: false,
+      spokenWordIndex: 0,
+      speechBubbleText: null,
+      speechBubbleKey: 0,
+      mouthScreenPos: this.mouthScreenPos,
+      thoughtScreenPos: this.thoughtScreenPos,
+      activeRequestType: this.getActiveRequestType(),
+      activeRequestKey: this.activeRequestKey,
+      liveReactionText: null,
+      liveReactionMood: this.liveReactionMood,
+      specialEvent: this.levelConfig.specialEvent ?? null,
+      timeLimitRemaining:
+        this.timeLimitRemaining !== null ? Number(this.timeLimitRemaining.toFixed(1)) : null,
       score: this.score,
       distance: Math.min(this.totalDistance, Math.max(0, Math.round(-this.playerZ))),
       totalDistance: this.totalDistance,
@@ -3011,6 +3971,7 @@ export class SandwichEngine {
       specialCount: this.specialCount,
       obstaclesAvoided,
       qualityPercent: Math.round(this.qualityPercent),
+      happiness: Math.round(this.happiness),
       elapsedRunSec: Number(this.elapsedRunSec.toFixed(1)),
       missionIntroRemaining: this.missionIntroRemaining,
       aiActionLabel: this.mode === 'auto' ? this.aiActionLabel : null,
@@ -3027,6 +3988,7 @@ export class SandwichEngine {
   public dispose(): void {
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
+    this.voice.stop();
     this.sound.stopMusic();
     this.unbindEvents();
     this.resizeObserver.disconnect();

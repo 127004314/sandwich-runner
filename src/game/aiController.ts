@@ -4,9 +4,13 @@ import {
   IngredientType,
   MissionSnapshot,
   ObstacleType,
+  SpecialEventInfo,
 } from './types';
 
 export const AI_LANE_CENTERS = [-2.2, 0, 2.2] as const;
+
+const GREEN_SET = new Set<IngredientType>(['lettuce', 'cucumber', 'pickle']);
+const MEAT_SET = new Set<IngredientType>(['patty', 'bacon', 'chicken', 'sausage']);
 
 export interface AiCollectible {
   x: number;
@@ -55,6 +59,10 @@ export interface AiPlannerInput {
   elapsedTime: number;
   spicyTolerant: boolean;
   mission: MissionSnapshot;
+  activeRequestType?: IngredientType | null;
+  forbiddenIngredients: IngredientType[];
+  specialEvent?: SpecialEventInfo | null;
+  stackCount: number;
   stackedTypes: IngredientType[];
   collectibles: AiCollectible[];
   obstacles: AiObstacle[];
@@ -88,13 +96,26 @@ function predictObstacleX(o: AiObstacle, elapsedTime: number, tAhead: number): n
 
 function isCrusherDangerous(o: AiObstacle, elapsedTime: number, tAhead: number): boolean {
   if (o.type !== 'crusher') return true;
-  // Crusher animates y = 0.58 + ((sin(t * 3.1 + phase) + 1) * 0.5) * 1.48, hits when y <= 1.38
   for (const offset of [-0.11, -0.05, 0, 0.05, 0.11]) {
     const t = Math.max(0, elapsedTime + tAhead + offset);
-    const cycle = (Math.sin(t * 3.1 + o.phase) + 1) * 0.5;
+    const cycle = (Math.sin(t * 2.5 + o.phase) + 1) * 0.5;
     const y = 0.58 + cycle * 1.48;
     if (y <= 1.48) return true;
   }
+  return false;
+}
+
+function isIngredientDisallowed(
+  type: IngredientType,
+  forbiddenSet: Set<IngredientType>,
+  specialEvent?: SpecialEventInfo | null,
+): boolean {
+  if (INGREDIENT_CATALOG[type].category === 'bad') return true;
+  if (forbiddenSet.has(type)) return true;
+  if (specialEvent?.type === 'green_only' && !GREEN_SET.has(type)) return true;
+  if (specialEvent?.type === 'meat_only' && !MEAT_SET.has(type)) return true;
+  if (specialEvent?.type === 'no_cheese' && type === 'cheese') return true;
+  if (specialEvent?.type === 'no_chilli_rage' && type === 'chilli') return true;
   return false;
 }
 
@@ -102,30 +123,62 @@ function evaluateGateScore(
   opt: GateOption,
   mission: MissionSnapshot,
   stackedTypes: IngredientType[],
+  forbiddenSet: Set<IngredientType>,
+  activeRequestType?: IngredientType | null,
+  specialEvent?: SpecialEventInfo | null,
 ): number {
+  if (opt.kind === 'add_ingredient' && opt.ingredient && isIngredientDisallowed(opt.ingredient, forbiddenSet, specialEvent)) {
+    return -2400;
+  }
+  if (opt.kind === 'multiply_ingredient' && opt.ingredient && isIngredientDisallowed(opt.ingredient, forbiddenSet, specialEvent)) {
+    return -2400;
+  }
+  if (
+    opt.kind === 'add_combo' &&
+    opt.comboIngredients &&
+    opt.comboIngredients.some((t) => isIngredientDisallowed(t, forbiddenSet, specialEvent))
+  ) {
+    return -2200;
+  }
+
   const needed = new Set(
     mission.targets.filter((t) => !t.completed).map((t) => t.type),
   );
-  if (needed.size === 0) {
+  const needTall =
+    specialEvent?.type === 'sky_tall' && stackedTypes.length < (specialEvent.minStack ?? 16);
+
+  if (needed.size === 0 && !needTall) {
     return opt.positive ? 40 : -500;
   }
   if (opt.kind === 'add_ingredient' && opt.ingredient) {
-    return needed.has(opt.ingredient) ? 1600 : 35;
+    if (activeRequestType && opt.ingredient === activeRequestType) return 2400;
+    return needed.has(opt.ingredient) ? 750 : needTall ? 600 : 35;
   }
   if (opt.kind === 'multiply_ingredient' && opt.ingredient) {
+    if (activeRequestType && opt.ingredient === activeRequestType) {
+      return stackedTypes.includes(opt.ingredient) ? 2600 : 1850;
+    }
     if (needed.has(opt.ingredient)) {
       const hasAny = stackedTypes.includes(opt.ingredient);
-      return hasAny ? 1800 : 1200;
+      return hasAny ? 950 : 650;
     }
-    return 40;
+    return needTall ? 450 : 40;
   }
   if (opt.kind === 'add_combo' && opt.comboIngredients) {
+    const hasActive = Boolean(activeRequestType && opt.comboIngredients.includes(activeRequestType));
     const matches = opt.comboIngredients.filter((t) => needed.has(t)).length;
-    return matches > 0 ? 1100 + matches * 350 : 35;
+    if (hasActive) return 2000 + matches * 250;
+    return matches > 0 ? 680 + matches * 220 : needTall ? 550 : 35;
   }
   if (opt.kind === 'multiply_stack') {
+    if (stackedTypes.some((t) => isIngredientDisallowed(t, forbiddenSet, specialEvent))) {
+      return -1200;
+    }
+    const hasActiveInStack = Boolean(activeRequestType && stackedTypes.includes(activeRequestType));
     const stackedNeeded = stackedTypes.filter((t) => needed.has(t)).length;
-    return stackedNeeded > 0 ? 1200 + Math.min(stackedNeeded * 180, 700) : 60;
+    if (needTall) return 1600;
+    if (hasActiveInStack) return 1850;
+    return stackedNeeded > 0 ? 900 + Math.min(stackedNeeded * 120, 500) : 60;
   }
   return 0;
 }
@@ -139,6 +192,10 @@ export function computeAiDecision(input: AiPlannerInput): AiDecision {
     elapsedTime,
     spicyTolerant,
     mission,
+    activeRequestType,
+    forbiddenIngredients,
+    specialEvent,
+    stackCount,
     stackedTypes,
     collectibles,
     obstacles,
@@ -155,6 +212,8 @@ export function computeAiDecision(input: AiPlannerInput): AiDecision {
   const jumpMaxDist = Math.max(4.6, forwardSpeed * 0.34);
   const jumpMinDist = Math.max(0.8, forwardSpeed * 0.15);
 
+  const forbiddenSet = new Set<IngredientType>(forbiddenIngredients);
+
   const remainingMap = new Map<IngredientType, number>();
   for (const t of mission.targets) {
     if (t.remaining > 0) {
@@ -162,7 +221,9 @@ export function computeAiDecision(input: AiPlannerInput): AiDecision {
     }
   }
 
-  const safeFinishMode = mission.allIngredientsCollected;
+  const needSkyTall =
+    specialEvent?.type === 'sky_tall' && stackCount < (specialEvent.minStack ?? 16);
+  const safeFinishMode = mission.allIngredientsCollected && !needSkyTall;
 
   const laneScores: number[] = [0, 0, 0];
   const laneImmediateDanger: boolean[] = [false, false, false];
@@ -174,7 +235,7 @@ export function computeAiDecision(input: AiPlannerInput): AiDecision {
     const laneX = AI_LANE_CENTERS[laneIdx];
     let score = 0;
 
-    // 1. Evaluate transition corridor safety (prevent cutting diagonally across a close hazard or rotten food)
+    // 1. Evaluate transition corridor safety (prevent cutting diagonally across hazards or bad/forbidden items)
     const minCrossX = Math.min(playerX, laneX);
     const maxCrossX = Math.max(playerX, laneX);
     const laneDelta = Math.abs(laneX - playerX);
@@ -210,7 +271,7 @@ export function computeAiDecision(input: AiPlannerInput): AiDecision {
       }
       for (const c of collectibles) {
         if (c.collected) continue;
-        if (INGREDIENT_CATALOG[c.type].category !== 'bad') continue;
+        if (!isIngredientDisallowed(c.type, forbiddenSet, specialEvent)) continue;
         const dist = playerZ - c.z;
         if (dist >= 0.05 && dist <= crossDistLimit * 0.8) {
           if (c.x > minCrossX - 0.38 && c.x < maxCrossX + 0.38) {
@@ -238,7 +299,7 @@ export function computeAiDecision(input: AiPlannerInput): AiDecision {
       }
     }
 
-    // 3. Evaluate Obstacles in this lane (with moving X & crusher Y prediction)
+    // 3. Evaluate Obstacles in this lane
     for (const o of obstacles) {
       if (o.hit) continue;
       const dist = playerZ - o.z;
@@ -272,13 +333,12 @@ export function computeAiDecision(input: AiPlannerInput): AiDecision {
           o.type !== 'wall' &&
           o.type !== 'crusher'
         ) {
-          // Low obstacles (blade, knife, barrier, rotten, spinner, fire) can be cleared by jumping
           laneJumpRequired[laneIdx] = true;
         }
       }
     }
 
-    // 4. Evaluate Collectibles (Mission Priority + Rotten Food Avoidance)
+    // 4. Evaluate Collectibles (Mission Priority + Forbidden/Bad Avoidance)
     for (const c of collectibles) {
       if (c.collected) continue;
       const dist = playerZ - c.z;
@@ -286,7 +346,7 @@ export function computeAiDecision(input: AiPlannerInput): AiDecision {
       if (Math.abs(laneX - c.x) > 1.04) continue;
 
       const meta = INGREDIENT_CATALOG[c.type];
-      if (meta.category === 'bad') {
+      if (isIngredientDisallowed(c.type, forbiddenSet, specialEvent)) {
         const proximity = 1 / (1 + Math.max(0, dist) * 0.24);
         score -= 11500 * proximity;
         if (dist <= dangerDist) laneImmediateDanger[laneIdx] = true;
@@ -295,9 +355,10 @@ export function computeAiDecision(input: AiPlannerInput): AiDecision {
       }
 
       if (safeFinishMode) {
-        // Mission requirements complete: stay safe, avoid unwanted spicy hits
         if (meta.spicy && !spicyTolerant) {
-          score -= 900 / (1 + Math.max(0, dist) * 0.15);
+          score -= 1800 / (1 + Math.max(0, dist) * 0.15);
+        } else if (mission.targets.length > 0 && !remainingMap.has(c.type)) {
+          score -= 1400 / (1 + Math.max(0, dist) * 0.15);
         } else if (!laneImmediateDanger[laneIdx]) {
           score += 12 / (1 + Math.max(0, dist) * 0.2);
         }
@@ -305,19 +366,34 @@ export function computeAiDecision(input: AiPlannerInput): AiDecision {
       }
 
       const rem = remainingMap.get(c.type) ?? 0;
-      if (rem > 0) {
+      const isPartOfOrder = mission.targets.some((t) => t.type === c.type);
+      if (activeRequestType && c.type === activeRequestType && rem > 0) {
         laneHasMissionItem[laneIdx] = true;
         const rareBoost = meta.category === 'special' ? 420 : 0;
-        const urgency = 1250 + rem * 150 + rareBoost;
-        score += urgency / (1 + Math.max(0, dist) * 0.08);
+        const urgency = 3200 + rem * 180 + rareBoost;
+        score += urgency / (1 + Math.max(0, dist) * 0.07);
+      } else if (rem > 0) {
+        if (!activeRequestType) {
+          laneHasMissionItem[laneIdx] = true;
+          const rareBoost = meta.category === 'special' ? 420 : 0;
+          const urgency = 1350 + rem * 150 + rareBoost;
+          score += urgency / (1 + Math.max(0, dist) * 0.08);
+        } else {
+          score += 120 / (1 + Math.max(0, dist) * 0.14);
+        }
+      } else if (needSkyTall) {
+        laneHasMissionItem[laneIdx] = true;
+        score += 650 / (1 + Math.max(0, dist) * 0.09);
+      } else if (mission.targets.length > 0 && !isPartOfOrder) {
+        // Strictly avoid non-requested toppings so wrong ingredients are never hit
+        score -= 2200 / (1 + Math.max(0, dist) * 0.14);
+        if (dist <= nearSafeDist) laneNearBlocked[laneIdx] = true;
       } else if (meta.spicy && !spicyTolerant) {
-        // Don't accidentally trigger spicy penalty if customer dislikes spice
-        score -= 850 / (1 + Math.max(0, dist) * 0.14);
+        score -= 1250 / (1 + Math.max(0, dist) * 0.14);
       } else if (meta.category === 'special') {
-        score += 48 / (1 + Math.max(0, dist) * 0.14);
+        score += 36 / (1 + Math.max(0, dist) * 0.14);
       } else {
-        // Ignore unneeded regular ingredients unless lane is already tied & safe
-        score += 4 / (1 + Math.max(0, dist) * 0.2);
+        score += 24 / (1 + Math.max(0, dist) * 0.2);
       }
     }
 
@@ -327,28 +403,36 @@ export function computeAiDecision(input: AiPlannerInput): AiDecision {
       const dist = playerZ - gt.z;
       if (dist < 0 || dist > 22) continue;
       const opt = laneX < 0 ? gt.left : gt.right;
-      const gateVal = evaluateGateScore(opt, mission, stackedTypes);
+      const gateVal = evaluateGateScore(
+        opt,
+        mission,
+        stackedTypes,
+        forbiddenSet,
+        activeRequestType,
+        specialEvent,
+      );
       score += gateVal / (1 + dist * 0.09);
     }
 
-    // 6. Mild Boost Pad Preference (when not immediately blocked)
-    if (!safeFinishMode) {
+    // 6. Boost Pad Preference
+    const boostWeight = specialEvent?.type === 'speed_rush' ? 280 : 55;
+    if (!safeFinishMode || specialEvent?.type === 'speed_rush') {
       for (const bp of boostPads) {
         if (bp.triggered) continue;
         const dist = playerZ - bp.z;
         if (dist < 0 || dist > 16) continue;
         if (Math.abs(laneX - bp.x) < 0.9 && !laneImmediateDanger[laneIdx]) {
-          score += 55 / (1 + dist * 0.12);
+          score += boostWeight / (1 + dist * 0.12);
         }
       }
     }
 
-    // 7. Strong Immediate Safe-Corridor Bonus (prevents distant hazards from masking an imminent wall/bad item)
+    // 7. Strong Immediate Safe-Corridor Bonus
     if (!laneNearBlocked[laneIdx]) {
       score += 18000;
     }
 
-    // 8. Gentle preference for staying smooth / center-safe in Safe Finish Mode
+    // 8. Center-safe preference in Safe Finish Mode
     if (safeFinishMode && laneIdx === 1) {
       score += 24;
     }
@@ -361,7 +445,6 @@ export function computeAiDecision(input: AiPlannerInput): AiDecision {
     laneScores[laneIdx] = score;
   }
 
-  // Pick best lane with hysteresis threshold
   let bestLane = clamp(committedLane, 0, 2);
   let bestScore = laneScores[bestLane];
   for (let i = 0; i < 3; i++) {
@@ -382,11 +465,15 @@ export function computeAiDecision(input: AiPlannerInput): AiDecision {
   if (shouldJump) {
     actionLabel = 'Jumping hazard';
   } else if (safeFinishMode) {
-    actionLabel = 'Mission complete · Safe route to finish';
+    actionLabel = 'Order complete · Safe to finish';
   } else if (laneImmediateDanger[committedLane] && switched) {
-    actionLabel = 'Dodging obstacle';
+    actionLabel = 'Dodging bad item / obstacle';
   } else if (laneHasMissionItem[bestLane]) {
-    actionLabel = 'Collecting mission ingredient';
+    actionLabel = needSkyTall
+      ? 'Building sky-tall stack'
+      : activeRequestType
+        ? `Collecting ${INGREDIENT_CATALOG[activeRequestType].name.split(' ')[0]}`
+        : 'Collecting customer order';
   } else if (switched) {
     actionLabel = 'Optimizing route';
   } else {
