@@ -885,12 +885,154 @@ export function createPickleTexture(anisotropy: number): THREE.CanvasTexture {
   ctx.arc(64, 64, 56, 0, Math.PI * 2);
   ctx.stroke();
 
+  ctx.fillStyle = '#86efac';
+  ctx.beginPath();
+  ctx.arc(64, 64, 38, 0, Math.PI * 2);
+  ctx.fill();
+
   ctx.fillStyle = '#dcfce7';
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * Math.PI * 2;
     ctx.beginPath();
     ctx.ellipse(64 + Math.cos(a) * 26, 64 + Math.sin(a) * 26, 5, 3, a, 0, Math.PI * 2);
     ctx.fill();
+  }
+  return configureColorTexture(canvas, anisotropy);
+}
+
+export function createSausageMaps(anisotropy: number): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  const bCanvas = document.createElement('canvas');
+  bCanvas.width = 256;
+  bCanvas.height = 128;
+  const bCtx = bCanvas.getContext('2d')!;
+
+  const grad = ctx.createLinearGradient(0, 0, 0, 128);
+  grad.addColorStop(0, '#9a3412');
+  grad.addColorStop(0.5, '#c2410c');
+  grad.addColorStop(1, '#7c2d12');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 256, 128);
+
+  bCtx.fillStyle = '#a0a0a0';
+  bCtx.fillRect(0, 0, 256, 128);
+
+  // Sear grill stripes and spice flecks
+  ctx.strokeStyle = 'rgba(58, 16, 4, 0.72)';
+  ctx.lineWidth = 10;
+  bCtx.strokeStyle = '#383838';
+  bCtx.lineWidth = 10;
+  for (let x = 24; x < 256; x += 48) {
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x + 16, 128);
+    ctx.stroke();
+
+    bCtx.beginPath();
+    bCtx.moveTo(x, 0);
+    bCtx.lineTo(x + 16, 128);
+    bCtx.stroke();
+  }
+
+  for (let i = 0; i < 80; i++) {
+    const px = Math.abs((Math.sin(i * 19.7) * 9999) % 1) * 256;
+    const py = Math.abs((Math.sin(i * 47.3) * 9999) % 1) * 128;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(253, 186, 116, 0.35)' : 'rgba(67, 20, 7, 0.4)';
+    ctx.beginPath();
+    ctx.arc(px, py, 2, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  return {
+    map: configureColorTexture(canvas, anisotropy),
+    bumpMap: configureDataTexture(bCanvas, anisotropy),
+  };
+}
+
+export function createOnionRingTexture(anisotropy: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createLinearGradient(0, 0, 0, 128);
+  grad.addColorStop(0, '#9333ea');
+  grad.addColorStop(0.28, '#d8b4fe');
+  grad.addColorStop(0.55, '#faf5ff');
+  grad.addColorStop(0.82, '#e9d5ff');
+  grad.addColorStop(1, '#a855f7');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 128);
+  return configureColorTexture(canvas, anisotropy);
+}
+
+export function createWoodenPlatterMaps(anisotropy: number): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d')!;
+  const bCanvas = document.createElement('canvas');
+  bCanvas.width = 256;
+  bCanvas.height = 256;
+  const bCtx = bCanvas.getContext('2d')!;
+
+  ctx.fillStyle = '#c27d38';
+  ctx.fillRect(0, 0, 256, 256);
+  bCtx.fillStyle = '#909090';
+  bCtx.fillRect(0, 0, 256, 256);
+
+  for (let y = 0; y < 256; y += 6) {
+    ctx.strokeStyle = y % 12 === 0 ? 'rgba(120, 53, 15, 0.25)' : 'rgba(253, 224, 172, 0.2)';
+    ctx.lineWidth = 2 + (y % 3);
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.bezierCurveTo(85, y + Math.sin(y * 0.08) * 5, 170, y - Math.sin(y * 0.08) * 5, 256, y);
+    ctx.stroke();
+
+    bCtx.strokeStyle = y % 12 === 0 ? '#686868' : '#b8b8b8';
+    bCtx.lineWidth = 2;
+    bCtx.beginPath();
+    bCtx.moveTo(0, y);
+    bCtx.lineTo(256, y);
+    bCtx.stroke();
+  }
+
+  return {
+    map: configureColorTexture(canvas, anisotropy),
+    bumpMap: configureDataTexture(bCanvas, anisotropy),
+  };
+}
+
+export function createHumanIrisTexture(anisotropy: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d')!;
+  const grad = ctx.createRadialGradient(64, 64, 14, 64, 64, 62);
+  grad.addColorStop(0, '#0f172a');
+  grad.addColorStop(0.32, '#0284c7');
+  grad.addColorStop(0.7, '#0ea5e9');
+  grad.addColorStop(0.92, '#0369a1');
+  grad.addColorStop(1, '#0c4a6e');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 128);
+
+  ctx.strokeStyle = 'rgba(186, 230, 253, 0.35)';
+  ctx.lineWidth = 2;
+  for (let i = 0; i < 24; i++) {
+    const a = (i / 24) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(64 + Math.cos(a) * 20, 64 + Math.sin(a) * 20);
+    ctx.lineTo(64 + Math.cos(a) * 54, 64 + Math.sin(a) * 54);
+    ctx.stroke();
   }
   return configureColorTexture(canvas, anisotropy);
 }
@@ -981,6 +1123,14 @@ export interface MaterialPalette {
   barrierMat: THREE.MeshStandardMaterial;
   brickWallMat: THREE.MeshStandardMaterial;
   chromeMat: THREE.MeshPhysicalMaterial;
+  woodPlatterMat: THREE.MeshPhysicalMaterial;
+  flameOuterMat: THREE.MeshBasicMaterial;
+  flameCoreMat: THREE.MeshBasicMaterial;
+  humanIrisMat: THREE.MeshStandardMaterial;
+  humanLipMat: THREE.MeshPhysicalMaterial;
+  humanTongueMat: THREE.MeshPhysicalMaterial;
+  humanInnerMouthMat: THREE.MeshStandardMaterial;
+  humanTeethMat: THREE.MeshPhysicalMaterial;
   breadCrustMat: THREE.MeshPhysicalMaterial;
   breadCrumbMat: THREE.MeshStandardMaterial;
   sesameMat: THREE.MeshStandardMaterial;
@@ -1034,9 +1184,13 @@ export function createMaterialPalette(anisotropy: number): MaterialPalette {
   const lettuceMaps = createLettuceTexture(anisotropy);
   const chickenMaps = createGrillChickenMaps(anisotropy);
   const pattyMaps = createBeefPattyMaps(anisotropy);
+  const sausageMaps = createSausageMaps(anisotropy);
   const baconMaps = createBaconMaps(anisotropy);
+  const onionTex = createOnionRingTexture(anisotropy);
   const eggWhiteTex = createEggWhiteTexture(anisotropy);
   const pickleTex = createPickleTexture(anisotropy);
+  const platterMaps = createWoodenPlatterMaps(anisotropy);
+  const irisTex = createHumanIrisTexture(anisotropy);
   const shadowTex = createContactShadowTexture();
 
   textures.push(
@@ -1063,10 +1217,16 @@ export function createMaterialPalette(anisotropy: number): MaterialPalette {
     chickenMaps.bumpMap,
     pattyMaps.map,
     pattyMaps.bumpMap,
+    sausageMaps.map,
+    sausageMaps.bumpMap,
     baconMaps.map,
     baconMaps.bumpMap,
+    onionTex,
     eggWhiteTex,
     pickleTex,
+    platterMaps.map,
+    platterMaps.bumpMap,
+    irisTex,
     shadowTex,
   );
 
@@ -1092,105 +1252,153 @@ export function createMaterialPalette(anisotropy: number): MaterialPalette {
     metalness: 0.94,
     clearcoat: 0.4,
   });
+  const woodPlatterMat = new THREE.MeshPhysicalMaterial({
+    map: platterMaps.map,
+    bumpMap: platterMaps.bumpMap,
+    bumpScale: 0.015,
+    roughness: 0.36,
+    clearcoat: 0.42,
+    clearcoatRoughness: 0.25,
+  });
+  const flameOuterMat = new THREE.MeshBasicMaterial({
+    color: 0xf97316,
+    transparent: true,
+    opacity: 0.88,
+  });
+  const flameCoreMat = new THREE.MeshBasicMaterial({
+    color: 0xfef08a,
+    transparent: true,
+    opacity: 0.96,
+  });
+  const humanIrisMat = new THREE.MeshStandardMaterial({
+    map: irisTex,
+    roughness: 0.12,
+    metalness: 0.05,
+  });
+  const humanLipMat = new THREE.MeshPhysicalMaterial({
+    color: 0xe17b72,
+    roughness: 0.34,
+    clearcoat: 0.38,
+    clearcoatRoughness: 0.35,
+  });
+  const humanTongueMat = new THREE.MeshPhysicalMaterial({
+    color: 0xf43f5e,
+    roughness: 0.22,
+    clearcoat: 0.78,
+    clearcoatRoughness: 0.18,
+  });
+  const humanInnerMouthMat = new THREE.MeshStandardMaterial({
+    color: 0x580c12,
+    roughness: 0.85,
+    side: THREE.DoubleSide,
+  });
+  const humanTeethMat = new THREE.MeshPhysicalMaterial({
+    color: 0xfffdf9,
+    roughness: 0.14,
+    clearcoat: 0.72,
+    clearcoatRoughness: 0.12,
+  });
 
   const breadCrustMat = new THREE.MeshPhysicalMaterial({
     map: crustMaps.map,
     bumpMap: crustMaps.bumpMap,
-    bumpScale: 0.022,
-    roughness: 0.44,
-    clearcoat: 0.58,
-    clearcoatRoughness: 0.26,
+    bumpScale: 0.026,
+    roughness: 0.42,
+    clearcoat: 0.62,
+    clearcoatRoughness: 0.24,
   });
   const breadCrumbMat = new THREE.MeshStandardMaterial({
     map: crumbMaps.map,
     bumpMap: crumbMaps.bumpMap,
-    bumpScale: 0.028,
+    bumpScale: 0.032,
     roughness: 0.88,
   });
-  const sesameMat = new THREE.MeshStandardMaterial({ color: 0xfffbeb, roughness: 0.3 });
+  const sesameMat = new THREE.MeshStandardMaterial({ color: 0xfff8dc, roughness: 0.28 });
 
   const cheeseMat = new THREE.MeshPhysicalMaterial({
     map: cheeseMaps.map,
     bumpMap: cheeseMaps.bumpMap,
-    bumpScale: 0.014,
-    roughness: 0.18,
-    clearcoat: 0.88,
-    clearcoatRoughness: 0.12,
+    bumpScale: 0.015,
+    roughness: 0.16,
+    clearcoat: 0.92,
+    clearcoatRoughness: 0.1,
   });
   const goldenCheeseMat = new THREE.MeshPhysicalMaterial({
     color: 0xfde047,
     emissive: 0xf59e0b,
-    emissiveIntensity: 0.4,
-    metalness: 0.84,
+    emissiveIntensity: 0.42,
+    metalness: 0.86,
     roughness: 0.12,
     clearcoat: 1.0,
   });
 
-  const tomatoOuterMat = new THREE.MeshPhysicalMaterial({ color: 0xdc2626, roughness: 0.12, clearcoat: 0.95 });
+  const tomatoOuterMat = new THREE.MeshPhysicalMaterial({ color: 0xdc2626, roughness: 0.1, clearcoat: 0.96 });
   const tomatoSliceMat = new THREE.MeshPhysicalMaterial({
     map: tomatoMaps.map,
     bumpMap: tomatoMaps.bumpMap,
-    bumpScale: 0.022,
-    roughness: 0.09,
+    bumpScale: 0.025,
+    roughness: 0.08,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.08,
+    clearcoatRoughness: 0.06,
   });
   const onionMat = new THREE.MeshPhysicalMaterial({
-    color: 0xe9d5ff,
-    roughness: 0.18,
-    clearcoat: 0.8,
-    sheen: 0.45,
+    map: onionTex,
+    roughness: 0.16,
+    clearcoat: 0.82,
+    sheen: 0.48,
     sheenColor: new THREE.Color(0xf5d0fe),
   });
   const cucumberOuterMat = new THREE.MeshPhysicalMaterial({ color: 0x166534, roughness: 0.2, clearcoat: 0.78 });
   const cucumberSliceMat = new THREE.MeshPhysicalMaterial({
     map: cucumberTex,
-    roughness: 0.12,
-    clearcoat: 0.9,
+    roughness: 0.11,
+    clearcoat: 0.92,
   });
 
   const lettuceMat = new THREE.MeshPhysicalMaterial({
     map: lettuceMaps.map,
     bumpMap: lettuceMaps.bumpMap,
-    bumpScale: 0.026,
-    roughness: 0.28,
-    clearcoat: 0.56,
-    sheen: 0.35,
+    bumpScale: 0.03,
+    roughness: 0.26,
+    clearcoat: 0.58,
+    sheen: 0.4,
     sheenColor: new THREE.Color(0xbbf7d0),
     side: THREE.DoubleSide,
   });
   const chickenMat = new THREE.MeshStandardMaterial({
     map: chickenMaps.map,
     bumpMap: chickenMaps.bumpMap,
-    bumpScale: 0.04,
-    roughness: 0.48,
+    bumpScale: 0.044,
+    roughness: 0.45,
   });
   const pattyMat = new THREE.MeshStandardMaterial({
     map: pattyMaps.map,
     bumpMap: pattyMaps.bumpMap,
-    bumpScale: 0.042,
-    roughness: 0.64,
+    bumpScale: 0.046,
+    roughness: 0.6,
   });
   const sausageMat = new THREE.MeshPhysicalMaterial({
-    color: 0xb45309,
-    roughness: 0.24,
-    clearcoat: 0.74,
-    clearcoatRoughness: 0.16,
+    map: sausageMaps.map,
+    bumpMap: sausageMaps.bumpMap,
+    bumpScale: 0.028,
+    roughness: 0.22,
+    clearcoat: 0.76,
+    clearcoatRoughness: 0.14,
   });
   const baconMat = new THREE.MeshPhysicalMaterial({
     map: baconMaps.map,
     bumpMap: baconMaps.bumpMap,
-    bumpScale: 0.028,
-    roughness: 0.2,
-    clearcoat: 0.86,
+    bumpScale: 0.03,
+    roughness: 0.18,
+    clearcoat: 0.88,
     side: THREE.DoubleSide,
   });
   const pickleOuterMat = new THREE.MeshPhysicalMaterial({ color: 0x15803d, roughness: 0.2, clearcoat: 0.74 });
   const pickleSliceMat = new THREE.MeshPhysicalMaterial({ map: pickleTex, roughness: 0.14, clearcoat: 0.82 });
   const eggWhiteMat = new THREE.MeshPhysicalMaterial({
     map: eggWhiteTex,
-    roughness: 0.15,
-    clearcoat: 0.85,
+    roughness: 0.14,
+    clearcoat: 0.88,
   });
   const eggYolkMat = new THREE.MeshPhysicalMaterial({
     color: 0xf59e0b,
@@ -1260,6 +1468,8 @@ export function createMaterialPalette(anisotropy: number): MaterialPalette {
 
   const materials: THREE.Material[] = [
     trackMat, trackTrimMat, sidewalkMat, grassMat, finishMat, hazardMat, barrierMat, brickWallMat, chromeMat,
+    woodPlatterMat, flameOuterMat, flameCoreMat,
+    humanIrisMat, humanLipMat, humanTongueMat, humanInnerMouthMat, humanTeethMat,
     breadCrustMat, breadCrumbMat, sesameMat, cheeseMat, goldenCheeseMat, tomatoOuterMat, tomatoSliceMat,
     onionMat, cucumberOuterMat, cucumberSliceMat, lettuceMat, chickenMat, pattyMat, sausageMat, baconMat,
     pickleOuterMat, pickleSliceMat, eggWhiteMat, eggYolkMat, chilliMat, hotSauceMat, truffleMat,
@@ -1269,6 +1479,8 @@ export function createMaterialPalette(anisotropy: number): MaterialPalette {
 
   return {
     trackMat, trackTrimMat, sidewalkMat, grassMat, finishMat, hazardMat, barrierMat, brickWallMat, chromeMat,
+    woodPlatterMat, flameOuterMat, flameCoreMat,
+    humanIrisMat, humanLipMat, humanTongueMat, humanInnerMouthMat, humanTeethMat,
     breadCrustMat, breadCrumbMat, sesameMat, cheeseMat, goldenCheeseMat, tomatoOuterMat, tomatoSliceMat,
     onionMat, cucumberOuterMat, cucumberSliceMat, lettuceMat, chickenMat, pattyMat, sausageMat, baconMat,
     pickleOuterMat, pickleSliceMat, eggWhiteMat, eggYolkMat, chilliMat, hotSauceMat, truffleMat,

@@ -41,7 +41,10 @@ export type ObstacleType =
   | 'rotten'
   | 'spinner'
   | 'wall'
-  | 'crusher';
+  | 'crusher'
+  | 'fire';
+
+export type GraphicsQuality = 'low' | 'medium' | 'high';
 
 export type LayoutPattern =
   | 'classic_weave'
@@ -195,6 +198,7 @@ export interface SaveData {
   totalCoins: number;
   soundEnabled: boolean;
   preferredMode: GameMode;
+  graphicsQuality: GraphicsQuality;
   completedLevels: Record<
     number,
     { stars: number; bestScore: number; bestTimeSec?: number; missionCompleted?: boolean }
@@ -205,6 +209,7 @@ export interface SaveData {
 export interface HudSnapshot {
   status: GameStatus;
   mode: GameMode;
+  graphicsQuality: GraphicsQuality;
   level: number;
   levelTitle: string;
   customerName: string;
@@ -494,7 +499,7 @@ export const LEVELS: LevelConfig[] = [
     goodPool: ['chicken', 'tomato', 'onion', 'cheese', 'bacon', 'lettuce'],
     specialPool: ['chilli', 'hotsauce', 'goldencheese'],
     badPool: ['rotten_tomato', 'garbage', 'boot'],
-    obstaclePool: ['spinner', 'knife', 'rotten'],
+    obstaclePool: ['fire', 'spinner', 'knife', 'rotten'],
     obstacleRate: 0.3,
     badIngRate: 0.16,
     gapCount: 3,
@@ -792,7 +797,7 @@ export const LEVELS: LevelConfig[] = [
     goodPool: ['patty', 'sausage', 'bacon', 'cheese', 'onion', 'chicken'],
     specialPool: ['chilli', 'hotsauce', 'goldencheese'],
     badPool: ['spoiled_meat', 'garbage', 'dirty_food', 'boot'],
-    obstaclePool: ['crusher', 'wall', 'blade', 'knife', 'spinner'],
+    obstaclePool: ['fire', 'crusher', 'wall', 'blade', 'knife', 'spinner'],
     obstacleRate: 0.4,
     badIngRate: 0.21,
     gapCount: 4,
@@ -892,7 +897,7 @@ export const LEVELS: LevelConfig[] = [
     goodPool: ['cheese', 'lettuce', 'tomato', 'onion', 'cucumber', 'egg', 'chicken', 'bacon', 'patty', 'sausage', 'pickle'],
     specialPool: ['chilli', 'hotsauce', 'goldencheese', 'truffle'],
     badPool: ['rotten_tomato', 'spoiled_meat', 'garbage', 'dirty_food', 'boot'],
-    obstaclePool: ['blade', 'knife', 'crusher', 'wall', 'spinner', 'barrier', 'rotten'],
+    obstaclePool: ['blade', 'knife', 'crusher', 'wall', 'spinner', 'barrier', 'rotten', 'fire'],
     obstacleRate: 0.44,
     badIngRate: 0.22,
     gapCount: 6,

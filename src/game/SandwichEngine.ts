@@ -17,9 +17,11 @@ import {
   createFoodDecorProp,
   createHorizonHills,
   createIngredientModel,
+  createMenuPlatter,
   createObstacleModel,
   createRestaurantBuilding,
   createSideBarrierSegment,
+  createSidewalkLamp,
   createStylizedTree,
   createTopBread,
   createTrackPillar,
@@ -33,6 +35,7 @@ import {
   GameMode,
   GameStatus,
   GateOption,
+  GraphicsQuality,
   HudSnapshot,
   INGREDIENT_CATALOG,
   IngredientType,
@@ -119,6 +122,13 @@ interface ParticleEntity {
   gravity: number;
 }
 
+interface PickupRingEntity {
+  mesh: THREE.Mesh;
+  life: number;
+  maxLife: number;
+  maxScale: number;
+}
+
 interface FloatingWord {
   text: string;
   tone: 'good' | 'bad' | 'gate' | 'special';
@@ -145,6 +155,7 @@ function seededRand(seed: number): () => number {
 const _tmpCamPos = new THREE.Vector3();
 const _tmpCamLook = new THREE.Vector3();
 const _tmpBurstPos = new THREE.Vector3();
+const _tmpMouthPos = new THREE.Vector3();
 
 export class SandwichEngine {
   private container: HTMLElement;
@@ -167,11 +178,15 @@ export class SandwichEngine {
   private sandwichStackGroup = new THREE.Group();
   private bottomBread: THREE.Group;
   private topBread: THREE.Group;
+  private menuPlatter: THREE.Group;
   private playerShadow: THREE.Mesh;
   private speedTrailGroup = new THREE.Group();
 
   private customerGroup: THREE.Group | null = null;
-  private customerHeadMat: THREE.MeshStandardMaterial | null = null;
+  private customerHeadMat: THREE.MeshPhysicalMaterial | null = null;
+  private customerBaseSkinHex = 0xfdba74;
+  private blinkTimer = 2.2;
+  private blinkProgress = 0;
 
   private hemiLight: THREE.HemisphereLight;
   private dirLight: THREE.DirectionalLight;
@@ -184,6 +199,7 @@ export class SandwichEngine {
   // Game State
   private status: GameStatus = 'menu';
   private mode: GameMode = 'auto';
+  private graphicsQuality: GraphicsQuality = 'high';
   private level = 1;
   private levelConfig: LevelConfig = getLevelConfig(1);
   private score = 0;
@@ -251,6 +267,7 @@ export class SandwichEngine {
   private gates: GateEntity[] = [];
   private boostPads: BoostPadEntity[] = [];
   private particles: ParticleEntity[] = [];
+  private pickupRings: PickupRingEntity[] = [];
   private clouds: THREE.Group[] = [];
   private animatedProps: THREE.Object3D[] = [];
   private sharedMaterials: Set<THREE.Material>;
@@ -273,9 +290,10 @@ export class SandwichEngine {
   private hudEmitAccum = 0;
   private disposed = false;
 
-  // Reusable particle geometries and material cache
+  // Reusable particle & highlight geometries and material cache
   private particleBoxGeo = new THREE.BoxGeometry(0.16, 0.12, 0.16);
   private particleSphereGeo = new THREE.SphereGeometry(0.11, 6, 5);
+  private pickupRingGeo: THREE.RingGeometry;
   private particleMats = new Map<number, THREE.MeshBasicMaterial>();
 
   constructor(
@@ -286,10 +304,14 @@ export class SandwichEngine {
     this.onHudUpdate = onHudUpdate;
     this.sound = new SoundManager();
 
+    this.pickupRingGeo = new THREE.RingGeometry(0.42, 0.72, 24);
+    this.pickupRingGeo.rotateX(-Math.PI / 2);
+
     const save = loadSaveData();
     this.highScore = save.highestScore;
     this.totalCoins = save.totalCoins;
     this.mode = save.preferredMode;
+    this.graphicsQuality = save.graphicsQuality ?? 'high';
     this.sound.setMuted(!save.soundEnabled);
 
     this.renderer = new THREE.WebGLRenderer({
@@ -338,6 +360,14 @@ export class SandwichEngine {
       this.palette.barrierMat,
       this.palette.brickWallMat,
       this.palette.chromeMat,
+      this.palette.woodPlatterMat,
+      this.palette.flameOuterMat,
+      this.palette.flameCoreMat,
+      this.palette.humanIrisMat,
+      this.palette.humanLipMat,
+      this.palette.humanTongueMat,
+      this.palette.humanInnerMouthMat,
+      this.palette.humanTeethMat,
       this.palette.breadCrustMat,
       this.palette.breadCrumbMat,
       this.palette.sesameMat,
@@ -417,6 +447,8 @@ export class SandwichEngine {
     this.scene.add(this.rimLight);
     this.scene.add(this.rimLight.target);
 
+    this.applyGraphicsQuality();
+
     this.scene.add(this.courseGroup);
 
     // Player & Sandwich Assembly
@@ -424,6 +456,10 @@ export class SandwichEngine {
     this.playerShadow.rotation.x = -Math.PI / 2;
     this.playerShadow.position.y = 0.03;
     this.playerRoot.add(this.playerShadow);
+
+    this.menuPlatter = createMenuPlatter(this.palette);
+    this.menuPlatter.visible = true;
+    this.playerRoot.add(this.menuPlatter);
 
     this.bottomBread = createBottomBread(this.palette);
     this.bottomBreadHeight = (this.bottomBread.userData.stackHeight as number) || BASE_SLICE_HEIGHT;
@@ -685,6 +721,67 @@ export class SandwichEngine {
     return next;
   }
 
+  public setGraphicsQuality(quality: GraphicsQuality): void {
+    this.graphicsQuality = quality;
+    const save = loadSaveData();
+    save.graphicsQuality = quality;
+    writeSaveData(save);
+    this.applyGraphicsQuality();
+    this.emitHud();
+  }
+
+  private getParticleScale(): number {
+    if (this.isSoftwareGl) return 0.65;
+    if (this.graphicsQuality === 'low') return 0.5;
+    if (this.graphicsQuality === 'medium') return 0.8;
+    return 1.2;
+  }
+
+  private applyGraphicsQuality(): void {
+    if (this.isSoftwareGl) {
+      this.renderer.setPixelRatio(1);
+      this.renderer.shadowMap.enabled = true;
+      this.dirLight.castShadow = true;
+      this.scene.environmentIntensity = 0.62;
+      return;
+    }
+
+    const dpr = window.devicePixelRatio || 1;
+    let targetShadowSize = 2048;
+
+    if (this.graphicsQuality === 'low') {
+      this.renderer.setPixelRatio(1);
+      this.renderer.shadowMap.enabled = false;
+      this.dirLight.castShadow = false;
+      this.scene.environmentIntensity = 0.44;
+      this.renderer.toneMappingExposure = 1.0;
+      targetShadowSize = 512;
+    } else if (this.graphicsQuality === 'medium') {
+      this.renderer.setPixelRatio(Math.min(dpr, 1.5));
+      this.renderer.shadowMap.enabled = true;
+      this.dirLight.castShadow = true;
+      this.scene.environmentIntensity = 0.64;
+      this.renderer.toneMappingExposure = 1.04;
+      targetShadowSize = 1024;
+    } else {
+      this.renderer.setPixelRatio(Math.min(dpr, 2));
+      this.renderer.shadowMap.enabled = true;
+      this.dirLight.castShadow = true;
+      this.scene.environmentIntensity = 0.78;
+      this.renderer.toneMappingExposure = 1.08;
+      targetShadowSize = 2048;
+    }
+
+    if (this.dirLight.shadow.mapSize.x !== targetShadowSize) {
+      this.dirLight.shadow.mapSize.set(targetShadowSize, targetShadowSize);
+      if (this.dirLight.shadow.map) {
+        this.dirLight.shadow.map.dispose();
+        this.dirLight.shadow.map = null;
+      }
+    }
+    this.renderer.shadowMap.needsUpdate = true;
+  }
+
   public dismissMissionIntro(): void {
     this.missionIntroRemaining = 0;
     this.emitHud();
@@ -778,6 +875,12 @@ export class SandwichEngine {
       }
     }
     this.particles = [];
+
+    for (const r of this.pickupRings) {
+      this.scene.remove(r.mesh);
+      (r.mesh.material as THREE.Material).dispose();
+    }
+    this.pickupRings = [];
 
     for (const item of this.stackedItems) {
       this.sandwichStackGroup.remove(item.mesh);
@@ -887,8 +990,11 @@ export class SandwichEngine {
     this.sandwichStackGroup.rotation.set(0, 0, 0);
     this.playerRoot.position.set(0, 0, 0);
     this.playerRoot.rotation.set(0, 0, 0);
-    this.playerShadow.visible = true;
+    this.menuPlatter.visible = isShowcaseMenu;
+    this.playerShadow.visible = !isShowcaseMenu;
     this.speedTrailGroup.visible = false;
+    this.blinkTimer = 2.0;
+    this.blinkProgress = 0;
 
     const rng = seededRand(levelNum * 9973 + 1337);
     const anisotropy = this.isSoftwareGl
@@ -969,6 +1075,14 @@ export class SandwichEngine {
         const rail = createSideBarrierSegment(segLen, color);
         rail.position.set(bx, 0, z - segLen * 0.5);
         this.courseGroup.add(rail);
+      }
+      if (!isShowcaseMenu) {
+        for (const side of [-1, 1] as const) {
+          const lamp = createSidewalkLamp(color);
+          lamp.position.set(side * (TRACK_WIDTH * 0.5 + 0.68), -0.18, z - segLen * 0.5);
+          lamp.rotation.y = side < 0 ? Math.PI : 0;
+          this.courseGroup.add(lamp);
+        }
       }
       const pillar = createTrackPillar();
       pillar.position.set(0, 0, z - segLen * 0.5);
@@ -1059,11 +1173,20 @@ export class SandwichEngine {
     });
     this.customerGroup = finish.customerGroup;
     this.customerHeadMat = finish.customerHeadMat;
+    this.customerBaseSkinHex = isShowcaseMenu ? 0xfdba74 : cfg.customer.skinColor;
     this.courseGroup.add(finish.group);
 
     if (isShowcaseMenu) {
-      // Populate an appetizing preview sandwich on the Main Menu!
-      const previewLayers: IngredientType[] = ['lettuce', 'patty', 'cheese', 'tomato', 'bacon', 'egg'];
+      // Populate an appetizing gourmet preview sandwich on the Main Menu platter!
+      const previewLayers: IngredientType[] = [
+        'lettuce',
+        'patty',
+        'cheese',
+        'tomato',
+        'bacon',
+        'pickle',
+        'egg',
+      ];
       for (const layerType of previewLayers) {
         this.addIngredientToStack(layerType, true);
       }
@@ -1647,14 +1770,36 @@ export class SandwichEngine {
     return removed;
   }
 
+  private spawnPickupRing(origin: THREE.Vector3, colorHex: number, maxScale = 1.7): void {
+    if (this.graphicsQuality === 'low' && !this.isSoftwareGl) return;
+    const mat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const mesh = new THREE.Mesh(this.pickupRingGeo, mat);
+    mesh.position.set(origin.x, 0.08, origin.z);
+    mesh.scale.setScalar(0.55);
+    this.scene.add(mesh);
+    this.pickupRings.push({
+      mesh,
+      life: 0,
+      maxLife: 0.36,
+      maxScale,
+    });
+  }
+
   private spawnBurst(origin: THREE.Vector3, colorHex: number, count: number, upwardBias = 4.2): void {
+    const scaledCount = Math.max(2, Math.round(count * this.getParticleScale()));
     let mat = this.particleMats.get(colorHex);
     if (!mat) {
       mat = new THREE.MeshBasicMaterial({ color: colorHex });
       this.particleMats.set(colorHex, mat);
       this.sharedMaterials.add(mat);
     }
-    for (let i = 0; i < count; i++) {
+    for (let i = 0; i < scaledCount; i++) {
       const mesh = new THREE.Mesh(
         i % 2 === 0 ? this.particleBoxGeo : this.particleSphereGeo,
         mat,
@@ -1928,14 +2073,15 @@ export class SandwichEngine {
     }
 
     if (this.status === 'menu') {
-      // Smooth gourmet menu showcase orbit
-      this.sandwichStackGroup.rotation.y += dt * 0.85;
+      // Smooth gourmet menu showcase orbit framing the sandwich on its wooden platter
+      this.sandwichStackGroup.rotation.y += dt * 0.8;
+      this.menuPlatter.rotation.y += dt * 0.8;
       _tmpCamPos.set(
         Math.sin(this.elapsedTime * 0.42) * 1.45,
-        2.45 + Math.sin(this.elapsedTime * 0.7) * 0.12,
-        4.2,
+        2.35 + Math.sin(this.elapsedTime * 0.7) * 0.12,
+        4.15,
       );
-      _tmpCamLook.set(0, 0.92, 0);
+      _tmpCamLook.set(0, 0.88, 0);
       this.camPos.lerp(_tmpCamPos, 1 - Math.exp(-6 * dt));
       this.camLook.lerp(_tmpCamLook, 1 - Math.exp(-6 * dt));
       this.camera.position.copy(this.camPos);
@@ -1960,7 +2106,7 @@ export class SandwichEngine {
       if (this.banner.ttl <= 0) this.banner = null;
     }
 
-    if (this.status === 'gameover' || this.status === 'victory') {
+    if (this.status === 'gameover') {
       if (this.fallingIntoGap) {
         this.fallTimer += dt;
         this.playerY -= 16 * dt;
@@ -1968,6 +2114,22 @@ export class SandwichEngine {
         this.playerRoot.rotation.x += dt * 4.5;
         this.playerRoot.rotation.z += dt * 3.0;
       }
+      return;
+    }
+
+    if (this.status === 'victory') {
+      this.animateCustomerReaction(dt, this.elapsedTime);
+      const finishZ = -this.totalDistance;
+      _tmpCamPos.set(
+        1.65 + Math.sin(this.elapsedTime * 0.65) * 0.45,
+        4.35,
+        finishZ - 1.15,
+      );
+      _tmpCamLook.set(0, 3.6, finishZ - 5.95);
+      this.camPos.lerp(_tmpCamPos, 1 - Math.exp(-3.5 * dt));
+      this.camLook.lerp(_tmpCamLook, 1 - Math.exp(-3.5 * dt));
+      this.camera.position.copy(this.camPos);
+      this.camera.lookAt(this.camLook);
       return;
     }
 
@@ -2095,10 +2257,11 @@ export class SandwichEngine {
         this.addIngredientToStack(c.type);
         this.sound.playCollect(this.stackedItems.length, c.type);
 
-        _tmpBurstPos.set(c.x, 0.5, c.z);
+        _tmpBurstPos.set(c.x, 0.45, c.z);
         if (meta.category === 'bad') {
           this.showBanner(`${meta.name}!`, 'bad', 0.85);
           this.spawnBurst(_tmpBurstPos, 0x84cc16, 10);
+          this.spawnPickupRing(_tmpBurstPos, 0x84cc16, 1.5);
         } else if (
           prevMissionTarget &&
           !prevMissionTarget.completed &&
@@ -2106,12 +2269,16 @@ export class SandwichEngine {
         ) {
           this.showBanner(`${meta.name} Goal Done!`, 'special', 0.95);
           this.spawnBurst(_tmpBurstPos, 0xfde047, 14);
+          this.spawnPickupRing(_tmpBurstPos, 0xfde047, 2.25);
         } else if (meta.category === 'special') {
           this.showBanner(`+${meta.points} ${meta.name}!`, 'special', 0.85);
           this.spawnBurst(_tmpBurstPos, 0xfde047, 12);
+          this.spawnPickupRing(_tmpBurstPos, 0xfde047, 2.0);
         } else {
+          const itemColor = new THREE.Color(meta.color).getHex();
           this.showBanner(`+1 ${meta.name}`, 'good', 0.7);
-          this.spawnBurst(_tmpBurstPos, new THREE.Color(meta.color).getHex(), 8);
+          this.spawnBurst(_tmpBurstPos, itemColor, 8);
+          this.spawnPickupRing(_tmpBurstPos, itemColor, 1.6);
         }
         this.emitHud();
       }
@@ -2140,6 +2307,14 @@ export class SandwichEngine {
           // Cycles cleanly between lowered (y ~ 0.6) and raised (y ~ 2.05)
           const cycle = (Math.sin(this.elapsedTime * 3.1 + o.phase) + 1) * 0.5;
           anim.position.y = 0.58 + cycle * 1.48;
+        } else if (o.type === 'fire') {
+          for (let fi = 0; fi < anim.children.length; fi++) {
+            const fWrap = anim.children[fi];
+            const wave = Math.sin(this.elapsedTime * 14 + o.phase + fi * 1.7);
+            const wave2 = Math.cos(this.elapsedTime * 19 + fi * 2.3);
+            fWrap.scale.set(0.9 + wave2 * 0.14, 0.82 + wave * 0.28, 0.9 - wave2 * 0.12);
+            fWrap.rotation.z = wave2 * 0.12;
+          }
         }
       }
 
@@ -2169,7 +2344,9 @@ export class SandwichEngine {
           this.sound.playHit();
           const cutAmount = o.type === 'crusher' || o.type === 'wall' ? 3 : 2;
           if (this.stackedItems.length === 0) {
-            this.triggerGameOver(`Smashed by a ${o.type}!`);
+            this.triggerGameOver(
+              o.type === 'fire' ? 'Scorched by grill fire!' : `Smashed by a ${o.type}!`,
+            );
             return;
           }
           const lost = this.removeTopIngredients(cutAmount);
@@ -2228,36 +2405,40 @@ export class SandwichEngine {
       this.sound.stopMusic();
     }
 
-    // Update Follow Camera with smooth intro ease, dynamic FOV boost, turn banking, and shake
+    // Animate Giant Hungry Man noticing, eye-tracking, blinking & opening mouth as sandwich nears!
+    this.animateApproachingCustomer(dt);
+
+    // Update Follow Camera: keeps sandwich in lower-middle view while showing plenty of track ahead
     this.runIntroTimer += dt;
-    const stackCamLift = Math.min(this.currentFillHeight * 0.44, 2.5);
-    const boostBack = this.boostTimer > 0 ? 0.72 : 0;
+    const stackCamLift = Math.min(this.currentFillHeight * 0.42, 2.4);
+    const boostBack = this.boostTimer > 0 ? 0.68 : 0;
     _tmpCamPos.set(
-      this.playerX * 0.55,
-      4.65 + stackCamLift - this.camLandDip,
-      this.playerZ + 7.4 + stackCamLift * 0.52 + boostBack,
+      this.playerX * 0.52,
+      4.55 + stackCamLift - this.camLandDip,
+      this.playerZ + 7.45 + stackCamLift * 0.5 + boostBack,
     );
     _tmpCamLook.set(
-      this.playerX * 0.32,
-      1.25 + stackCamLift * 0.5 - this.camLandDip * 0.4,
-      this.playerZ - 7.8,
+      this.playerX * 0.3,
+      1.6 + stackCamLift * 0.52 - this.camLandDip * 0.35,
+      this.playerZ - 8.6,
     );
 
     const camFollowSpeed = this.runIntroTimer < 0.85 ? 5.2 : 10.5;
     this.camPos.lerp(_tmpCamPos, 1 - Math.exp(-camFollowSpeed * dt));
     this.camLook.lerp(_tmpCamLook, 1 - Math.exp(-camFollowSpeed * dt));
 
-    const targetFov = this.boostTimer > 0 ? 61 : 53;
+    const targetFov = this.boostTimer > 0 ? 60 : 52;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = damp(this.camera.fov, targetFov, 7, dt);
       this.camera.updateProjectionMatrix();
     }
 
     if (this.screenShake > 0) {
-      this.screenShake = Math.max(0, this.screenShake - dt * 1.4);
+      this.screenShake = Math.max(0, this.screenShake - dt * 1.6);
+      const gentleShake = Math.min(0.24, this.screenShake * 0.42);
       this.camera.position.set(
-        this.camPos.x + (Math.random() - 0.5) * this.screenShake * 0.7,
-        this.camPos.y + (Math.random() - 0.5) * this.screenShake * 0.7,
+        this.camPos.x + (Math.random() - 0.5) * gentleShake,
+        this.camPos.y + (Math.random() - 0.5) * gentleShake,
         this.camPos.z,
       );
     } else {
@@ -2266,7 +2447,7 @@ export class SandwichEngine {
     this.camera.lookAt(this.camLook);
 
     // Subtle juicy bank roll when swerving across lanes
-    this.camRoll = damp(this.camRoll, clamp(-this.playerVelX * 0.004, -0.045, 0.045), 10, dt);
+    this.camRoll = damp(this.camRoll, clamp(-this.playerVelX * 0.0035, -0.038, 0.038), 10, dt);
     this.camera.rotation.z += this.camRoll;
 
     this.dirLight.position.set(this.playerX + 12, 22, this.playerZ + 14);
@@ -2284,82 +2465,320 @@ export class SandwichEngine {
     }
   }
 
-  private updateFinishSequence(dt: number): void {
-    this.finishTimer += dt;
-    const finishZ = -this.totalDistance;
-    const plateZ = finishZ - 3.5;
-    _tmpBurstPos.set(0, 2.34, finishZ - 4.72);
-    const mouthTarget = _tmpBurstPos;
+  private animateApproachingCustomer(dt: number): void {
+    if (!this.customerGroup) return;
+    const head = this.customerGroup.getObjectByName('customerHead');
+    const jawGroup = head?.getObjectByName('jawGroup');
+    const leftGaze = head?.getObjectByName('leftGaze');
+    const rightGaze = head?.getObjectByName('rightGaze');
+    const leftUpperLid = head?.getObjectByName('leftUpperLid');
+    const rightUpperLid = head?.getObjectByName('rightUpperLid');
+    const leftLowerLid = head?.getObjectByName('leftLowerLid');
+    const rightLowerLid = head?.getObjectByName('rightLowerLid');
+    const leftBrow = head?.getObjectByName('leftBrow');
+    const rightBrow = head?.getObjectByName('rightBrow');
+    const leftArm = this.customerGroup.getObjectByName('leftArm');
+    const thumbsArm = this.customerGroup.getObjectByName('thumbsUpArm');
 
-    // Close-up hero camera framing customer face + serving table, pulling slightly wider on react
-    const isReact = this.finishPhase === 'react';
-    _tmpCamPos.set(
-      isReact ? 2.15 : 2.45,
-      isReact ? 3.45 : 3.25,
-      finishZ - (isReact ? -0.35 : 0.15),
-    );
-    _tmpCamLook.set(0, isReact ? 2.28 : 2.15, finishZ - 5.1);
-    this.camPos.lerp(_tmpCamPos, 1 - Math.exp(-5.5 * dt));
-    this.camLook.lerp(_tmpCamLook, 1 - Math.exp(-5.5 * dt));
-    this.camera.position.copy(this.camPos);
-    this.camera.lookAt(this.camLook);
-    if (Math.abs(this.camera.fov - 49) > 0.05) {
-      this.camera.fov = damp(this.camera.fov, 49, 6, dt);
-      this.camera.updateProjectionMatrix();
+    // Natural periodic eye blinking
+    this.blinkTimer -= dt;
+    if (this.blinkTimer <= 0) {
+      this.blinkProgress += dt / 0.16;
+      if (this.blinkProgress >= 1) {
+        this.blinkProgress = 0;
+        this.blinkTimer = 2.0 + Math.random() * 2.2;
+      }
     }
-    this.dirLight.position.set(10, 20, finishZ + 8);
-    this.dirLight.target.position.set(0, 1.8, finishZ - 4.5);
-    this.dirLight.target.updateMatrixWorld();
+    const blinkAmt = this.blinkProgress > 0 ? Math.sin(this.blinkProgress * Math.PI) : 0;
+    const upperBlinkAngle = THREE.MathUtils.lerp(-Math.PI * 0.48, -Math.PI * 0.04, blinkAmt);
+    const lowerBlinkAngle = THREE.MathUtils.lerp(Math.PI * 0.48, Math.PI * 0.08, blinkAmt);
+    if (leftUpperLid) leftUpperLid.rotation.x = upperBlinkAngle;
+    if (rightUpperLid) rightUpperLid.rotation.x = upperBlinkAngle;
+    if (leftLowerLid) leftLowerLid.rotation.x = lowerBlinkAngle;
+    if (rightLowerLid) rightLowerLid.rotation.x = lowerBlinkAngle;
 
-    const head = this.customerGroup?.getObjectByName('customerHead');
+    const distToFinish = Math.max(0, this.playerZ - -this.totalDistance);
+    const excitement = clamp(1 - distToFinish / 65, 0, 1);
+
+    // Subtle hungry bounce & anticipation
+    this.customerGroup.position.y = Math.abs(Math.sin(this.elapsedTime * (2.6 + excitement * 2.5))) * (0.06 + excitement * 0.1);
+
+    if (head) {
+      const targetHeadYaw = clamp(this.playerX * 0.075, -0.24, 0.24) * excitement;
+      head.rotation.y = damp(head.rotation.y, targetHeadYaw, 7, dt);
+      head.rotation.x = damp(head.rotation.x, 0.04 + excitement * 0.06, 6, dt);
+    }
+
+    // Pupils track the approaching sandwich across lanes!
+    const gazeYaw = clamp(this.playerX * 0.14, -0.35, 0.35) * (0.25 + excitement * 0.75);
+    const gazePitch = 0.08 + (1 - excitement) * 0.12;
+    if (leftGaze) {
+      leftGaze.rotation.y = damp(leftGaze.rotation.y, gazeYaw, 10, dt);
+      leftGaze.rotation.x = damp(leftGaze.rotation.x, gazePitch, 10, dt);
+    }
+    if (rightGaze) {
+      rightGaze.rotation.y = damp(rightGaze.rotation.y, gazeYaw, 10, dt);
+      rightGaze.rotation.x = damp(rightGaze.rotation.x, gazePitch, 10, dt);
+    }
+
+    // Eyebrows lift & arms wave eagerly as sandwich gets close
+    const browY = 0.82 + excitement * 0.1 + Math.sin(this.elapsedTime * 5) * 0.02;
+    if (leftBrow) leftBrow.position.y = browY;
+    if (rightBrow) rightBrow.position.y = browY;
+
+    if (jawGroup) {
+      const closeGap = clamp(1 - distToFinish / 34, 0, 1);
+      const eagerChomp = 0.12 + Math.abs(Math.sin(this.elapsedTime * 4.5)) * 0.1;
+      const targetJaw = THREE.MathUtils.lerp(eagerChomp, 0.56, closeGap);
+      jawGroup.rotation.x = damp(jawGroup.rotation.x, targetJaw, 8, dt);
+    }
+
+    if (leftArm && thumbsArm) {
+      const wave = Math.sin(this.elapsedTime * 6.5) * 0.28 * excitement;
+      leftArm.rotation.z = damp(leftArm.rotation.z, -0.35 - excitement * 0.55 + wave, 8, dt);
+      thumbsArm.rotation.z = damp(thumbsArm.rotation.z, 0.35 + excitement * 0.55 - wave, 8, dt);
+    }
+  }
+
+  private animateCustomerReaction(dt: number, tClock: number): void {
+    if (!this.customerGroup) return;
+    const head = this.customerGroup.getObjectByName('customerHead');
     const jawGroup = head?.getObjectByName('jawGroup');
     const tongue = jawGroup?.getObjectByName('tongue');
     const leftEye = head?.getObjectByName('leftEye');
     const rightEye = head?.getObjectByName('rightEye');
+    const leftGaze = head?.getObjectByName('leftGaze');
+    const rightGaze = head?.getObjectByName('rightGaze');
     const leftUpperLid = head?.getObjectByName('leftUpperLid');
     const rightUpperLid = head?.getObjectByName('rightUpperLid');
+    const leftLowerLid = head?.getObjectByName('leftLowerLid');
+    const rightLowerLid = head?.getObjectByName('rightLowerLid');
+    const leftBrow = head?.getObjectByName('leftBrow');
+    const rightBrow = head?.getObjectByName('rightBrow');
+    const leftArm = this.customerGroup.getObjectByName('leftArm');
+    const thumbsArm = this.customerGroup.getObjectByName('thumbsUpArm');
+    const mouthAnchor = head?.getObjectByName('mouthAnchor');
+
+    if (mouthAnchor) {
+      mouthAnchor.getWorldPosition(_tmpMouthPos);
+    } else {
+      _tmpMouthPos.set(0, 3.96, -this.totalDistance - 4.96);
+    }
+
+    if (leftGaze) {
+      leftGaze.rotation.set(0, 0, 0);
+    }
+    if (rightGaze) {
+      rightGaze.rotation.set(0, 0, 0);
+    }
+
+    if (this.pendingReaction === 'spicy') {
+      if (this.customerHeadMat) this.customerHeadMat.color.setHex(0xef4444);
+      if (leftEye) leftEye.scale.setScalar(1.38);
+      if (rightEye) rightEye.scale.setScalar(1.38);
+      if (leftUpperLid) leftUpperLid.rotation.x = -Math.PI * 0.62;
+      if (rightUpperLid) rightUpperLid.rotation.x = -Math.PI * 0.62;
+      if (leftLowerLid) leftLowerLid.rotation.x = Math.PI * 0.56;
+      if (rightLowerLid) rightLowerLid.rotation.x = Math.PI * 0.56;
+      if (leftBrow) {
+        leftBrow.position.y = 0.88;
+        leftBrow.rotation.z = Math.PI / 2 - 0.34;
+      }
+      if (rightBrow) {
+        rightBrow.position.y = 0.88;
+        rightBrow.rotation.z = Math.PI / 2 + 0.34;
+      }
+      if (jawGroup) jawGroup.rotation.x = 0.66 + Math.sin(tClock * 16) * 0.06;
+      if (tongue) {
+        tongue.position.z = 0.88;
+        tongue.scale.set(1.16, 1.1, 1.3);
+      }
+      if (head) {
+        head.rotation.y = Math.sin(tClock * 22) * 0.26;
+        head.rotation.x = -0.06;
+      }
+      if (leftArm) leftArm.rotation.z = -1.7 + Math.sin(tClock * 20) * 0.55;
+      if (thumbsArm) thumbsArm.rotation.z = 1.7 + Math.cos(tClock * 20) * 0.55;
+      if (Math.random() < 0.35 * dt * 60) {
+        this.spawnBurst(_tmpMouthPos, Math.random() < 0.5 ? 0xef4444 : 0xf97316, 2, 2.8);
+      }
+    } else if (this.pendingReaction === 'rotten') {
+      if (this.customerHeadMat) this.customerHeadMat.color.setHex(0x84cc16);
+      if (leftUpperLid) leftUpperLid.rotation.x = -Math.PI * 0.14;
+      if (rightUpperLid) rightUpperLid.rotation.x = -Math.PI * 0.14;
+      if (leftLowerLid) leftLowerLid.rotation.x = Math.PI * 0.2;
+      if (rightLowerLid) rightLowerLid.rotation.x = Math.PI * 0.2;
+      if (leftBrow) {
+        leftBrow.position.y = 0.78;
+        leftBrow.rotation.z = Math.PI / 2 - 0.35;
+      }
+      if (rightBrow) {
+        rightBrow.position.y = 0.78;
+        rightBrow.rotation.z = Math.PI / 2 + 0.35;
+      }
+      if (jawGroup) jawGroup.rotation.x = 0.34 + Math.sin(tClock * 9) * 0.08;
+      if (tongue) {
+        tongue.position.z = 0.82;
+        tongue.scale.set(1.05, 1.0, 1.18);
+      }
+      if (head) head.rotation.z = Math.sin(tClock * 8) * 0.22;
+      if (leftArm) leftArm.rotation.z = 0.75;
+      if (thumbsArm) thumbsArm.rotation.z = 0.85 + Math.sin(tClock * 12) * 0.28;
+      if (Math.random() < 0.22 * dt * 60) {
+        this.spawnBurst(_tmpMouthPos, 0x65a30d, 2, 1.8);
+      }
+    } else if (this.pendingReaction === 'small') {
+      if (this.customerHeadMat) this.customerHeadMat.color.setHex(this.customerBaseSkinHex);
+      if (leftUpperLid) leftUpperLid.rotation.x = -Math.PI * 0.22;
+      if (rightUpperLid) rightUpperLid.rotation.x = -Math.PI * 0.22;
+      if (leftLowerLid) leftLowerLid.rotation.x = Math.PI * 0.36;
+      if (rightLowerLid) rightLowerLid.rotation.x = Math.PI * 0.36;
+      if (leftBrow) {
+        leftBrow.position.y = 0.78;
+        leftBrow.rotation.z = Math.PI / 2 + 0.28;
+      }
+      if (rightBrow) {
+        rightBrow.position.y = 0.78;
+        rightBrow.rotation.z = Math.PI / 2 - 0.28;
+      }
+      if (jawGroup) jawGroup.rotation.x = 0.08;
+      if (head) head.rotation.x = 0.22 + Math.sin(tClock * 2.5) * 0.04;
+      if (leftArm) leftArm.rotation.x = 0.22;
+      if (thumbsArm) thumbsArm.rotation.x = 0.22;
+    } else {
+      // Perfect, Craving-Matched, or Huge delighted celebration!
+      if (this.customerHeadMat) this.customerHeadMat.color.setHex(this.customerBaseSkinHex);
+      const isBigCheer =
+        this.pendingReaction === 'huge' || this.pendingReaction === 'craving';
+      this.customerGroup.position.y =
+        Math.abs(Math.sin(tClock * 7.5)) * (isBigCheer ? 0.34 : 0.22);
+      if (leftUpperLid) leftUpperLid.rotation.x = -Math.PI * 0.44;
+      if (rightUpperLid) rightUpperLid.rotation.x = -Math.PI * 0.44;
+      if (leftLowerLid) leftLowerLid.rotation.x = Math.PI * 0.32;
+      if (rightLowerLid) rightLowerLid.rotation.x = Math.PI * 0.32;
+      if (leftBrow) {
+        leftBrow.position.y = 0.92 + Math.sin(tClock * 8) * 0.03;
+        leftBrow.rotation.z = Math.PI / 2 + 0.08;
+      }
+      if (rightBrow) {
+        rightBrow.position.y = 0.92 + Math.sin(tClock * 8) * 0.03;
+        rightBrow.rotation.z = Math.PI / 2 - 0.08;
+      }
+      if (head) {
+        head.rotation.x = -0.06 + Math.sin(tClock * 7.5) * 0.06;
+        head.rotation.y = Math.sin(tClock * 3.2) * 0.14;
+      }
+      if (jawGroup) jawGroup.rotation.x = (isBigCheer ? 0.46 : 0.34) + Math.sin(tClock * 10) * 0.05;
+      if (thumbsArm) thumbsArm.rotation.z = 2.45 + Math.sin(tClock * 8) * 0.16;
+      if (leftArm) {
+        leftArm.rotation.z = isBigCheer ? -2.45 - Math.sin(tClock * 8) * 0.16 : -0.65;
+      }
+    }
+  }
+
+  private updateFinishSequence(dt: number): void {
+    this.finishTimer += dt;
+    const finishZ = -this.totalDistance;
+    const plateZ = finishZ - 3.5;
+
+    const head = this.customerGroup?.getObjectByName('customerHead');
+    const jawGroup = head?.getObjectByName('jawGroup');
+    const leftEye = head?.getObjectByName('leftEye');
+    const rightEye = head?.getObjectByName('rightEye');
+    const leftGaze = head?.getObjectByName('leftGaze');
+    const rightGaze = head?.getObjectByName('rightGaze');
+    const leftUpperLid = head?.getObjectByName('leftUpperLid');
+    const rightUpperLid = head?.getObjectByName('rightUpperLid');
+    const leftLowerLid = head?.getObjectByName('leftLowerLid');
+    const rightLowerLid = head?.getObjectByName('rightLowerLid');
     const leftBrow = head?.getObjectByName('leftBrow');
     const rightBrow = head?.getObjectByName('rightBrow');
     const leftCheek = head?.getObjectByName('leftCheek');
     const rightCheek = head?.getObjectByName('rightCheek');
     const leftArm = this.customerGroup?.getObjectByName('leftArm');
     const thumbsArm = this.customerGroup?.getObjectByName('thumbsUpArm');
+    const mouthAnchor = head?.getObjectByName('mouthAnchor');
+
+    if (mouthAnchor) {
+      mouthAnchor.getWorldPosition(_tmpMouthPos);
+    } else {
+      _tmpMouthPos.set(0, 3.96, finishZ - 4.96);
+    }
+    const mouthTarget = _tmpMouthPos;
+
+    // Smooth cinematic camera moving closer to the Giant Hungry Man's face
+    if (this.finishPhase === 'approach') {
+      _tmpCamPos.set(2.35, 4.05, finishZ - 0.15);
+      _tmpCamLook.set(0, 3.25, finishZ - 5.4);
+    } else if (this.finishPhase === 'lift' || this.finishPhase === 'eat_bites') {
+      _tmpCamPos.set(1.75, 4.35, finishZ - 1.55);
+      _tmpCamLook.set(0, 3.85, finishZ - 5.35);
+    } else if (this.finishPhase === 'chew') {
+      _tmpCamPos.set(1.55, 4.42, finishZ - 1.45);
+      _tmpCamLook.set(0, 4.05, finishZ - 5.65);
+    } else {
+      _tmpCamPos.set(1.9, 4.35, finishZ - 1.15);
+      _tmpCamLook.set(0, 3.75, finishZ - 5.85);
+    }
+
+    this.camPos.lerp(_tmpCamPos, 1 - Math.exp(-5.0 * dt));
+    this.camLook.lerp(_tmpCamLook, 1 - Math.exp(-5.0 * dt));
+    this.camera.position.copy(this.camPos);
+    this.camera.lookAt(this.camLook);
+    if (Math.abs(this.camera.fov - 47) > 0.05) {
+      this.camera.fov = damp(this.camera.fov, 47, 6, dt);
+      this.camera.updateProjectionMatrix();
+    }
+    this.dirLight.position.set(10, 20, finishZ + 8);
+    this.dirLight.target.position.set(0, 2.8, finishZ - 5.2);
+    this.dirLight.target.updateMatrixWorld();
 
     if (this.finishPhase === 'approach') {
-      // Slide sandwich onto the serving plate while customer anticipates eagerly
+      // Slide sandwich onto the serving plate while giant man tracks it & opens mouth wide
       const t = clamp(this.finishTimer / 0.78, 0, 1);
       this.playerRoot.position.set(
         THREE.MathUtils.lerp(this.playerX, 0, t),
-        THREE.MathUtils.lerp(this.playerY, 1.18, t) + Math.sin(t * Math.PI) * 0.45,
+        THREE.MathUtils.lerp(this.playerY, 1.24, t) + Math.sin(t * Math.PI) * 0.45,
         THREE.MathUtils.lerp(this.playerZ, plateZ, t),
       );
       this.sandwichStackGroup.rotation.z = damp(this.sandwichStackGroup.rotation.z, 0, 10, dt);
 
-      if (jawGroup) jawGroup.rotation.x = THREE.MathUtils.lerp(0.05, 0.56, t);
-      if (leftBrow) leftBrow.position.y = 0.36 + t * 0.06;
-      if (rightBrow) rightBrow.position.y = 0.36 + t * 0.06;
-      if (leftArm) leftArm.rotation.x = -t * 0.7;
-      if (thumbsArm) thumbsArm.rotation.x = -t * 0.7;
+      if (head) head.rotation.y = damp(head.rotation.y, 0, 8, dt);
+      if (leftGaze) {
+        leftGaze.rotation.y = damp(leftGaze.rotation.y, 0, 10, dt);
+        leftGaze.rotation.x = THREE.MathUtils.lerp(0.14, 0.24, t);
+      }
+      if (rightGaze) {
+        rightGaze.rotation.y = damp(rightGaze.rotation.y, 0, 10, dt);
+        rightGaze.rotation.x = THREE.MathUtils.lerp(0.14, 0.24, t);
+      }
+      if (jawGroup) jawGroup.rotation.x = THREE.MathUtils.lerp(0.24, 0.64, t);
+      if (leftBrow) leftBrow.position.y = 0.88 + t * 0.06;
+      if (rightBrow) rightBrow.position.y = 0.88 + t * 0.06;
+      if (leftArm) leftArm.rotation.x = -t * 0.75;
+      if (thumbsArm) thumbsArm.rotation.x = -t * 0.75;
 
       if (t >= 1) {
         this.finishPhase = 'lift';
         this.finishTimer = 0;
       }
     } else if (this.finishPhase === 'lift') {
-      // Lift complete sandwich from plate up to wide-open mouth
-      const t = clamp(this.finishTimer / 0.58, 0, 1);
-      const stackLiftOffset = Math.min(this.topBreadY * 0.42, 0.9);
+      // Lift complete sandwich from counter platter up into his wide-open giant mouth
+      const t = clamp(this.finishTimer / 0.62, 0, 1);
+      const stackLiftOffset = Math.min(this.topBreadY * 0.4, 0.85);
       this.playerRoot.position.set(
         0,
-        THREE.MathUtils.lerp(1.18, mouthTarget.y - 0.32 - stackLiftOffset * 0.35, t),
-        THREE.MathUtils.lerp(plateZ, mouthTarget.z + 0.35, t),
+        THREE.MathUtils.lerp(1.24, mouthTarget.y - 0.28 - stackLiftOffset * 0.35, t),
+        THREE.MathUtils.lerp(plateZ, mouthTarget.z + 0.36, t),
       );
       this.sandwichStackGroup.rotation.x = THREE.MathUtils.lerp(0, 0.28, t);
-      this.sandwichStackGroup.scale.setScalar(THREE.MathUtils.lerp(1.0, 0.78, t));
+      this.sandwichStackGroup.scale.setScalar(THREE.MathUtils.lerp(1.0, 0.82, t));
 
-      if (jawGroup) jawGroup.rotation.x = 0.64;
-      if (leftEye) leftEye.scale.setScalar(1.15);
-      if (rightEye) rightEye.scale.setScalar(1.15);
+      if (leftGaze) leftGaze.rotation.x = THREE.MathUtils.lerp(0.24, 0.14, t);
+      if (rightGaze) rightGaze.rotation.x = THREE.MathUtils.lerp(0.24, 0.14, t);
+      if (jawGroup) jawGroup.rotation.x = 0.7;
+      if (leftEye) leftEye.scale.setScalar(1.16);
+      if (rightEye) rightEye.scale.setScalar(1.16);
 
       if (t >= 1) {
         this.finishPhase = 'eat_bites';
@@ -2368,22 +2787,20 @@ export class SandwichEngine {
       }
     } else if (this.finishPhase === 'eat_bites') {
       // Multi-bite consumption: 4 distinct chomps physically biting through real layers!
-      const biteDuration = 0.38;
+      const biteDuration = 0.36;
       const totalBites = 4;
       const biteIdx = Math.min(totalBites - 1, Math.floor(this.finishTimer / biteDuration));
       const localPhase = (this.finishTimer % biteDuration) / biteDuration;
 
-      // Jaw snaps shut at localPhase ~ 0.35 then reopens for next bite
       const jawOpen = Math.sin(localPhase * Math.PI);
-      if (jawGroup) jawGroup.rotation.x = 0.06 + (1 - jawOpen) * 0.58;
-      if (head) head.rotation.x = 0.12 - jawOpen * 0.14;
+      if (jawGroup) jawGroup.rotation.x = 0.08 + (1 - jawOpen) * 0.62;
+      if (head) head.rotation.x = 0.1 - jawOpen * 0.14;
 
       if (biteIdx >= this.finishBiteIndex) {
         this.finishBiteIndex = biteIdx + 1;
         this.sound.playChomp();
 
         if (biteIdx < totalBites - 1) {
-          // Physically consume ~1/3 of remaining ingredients on each bite with matching crumbs!
           const remaining = this.stackedItems.length;
           const consumeCount = Math.max(1, Math.ceil(remaining / (totalBites - biteIdx)));
           if (remaining > 0) {
@@ -2392,7 +2809,6 @@ export class SandwichEngine {
             this.spawnBurst(mouthTarget, 0xe2882b, 8, 2.2);
           }
         } else {
-          // Final bite eats the remaining layers and bread slices!
           if (this.stackedItems.length > 0) {
             this.removeTopIngredients(this.stackedItems.length, mouthTarget);
           }
@@ -2403,30 +2819,33 @@ export class SandwichEngine {
         }
       }
 
-      // Gently nudge sandwich deeper toward mouth across bites
       const overallProgress = clamp(this.finishTimer / (biteDuration * totalBites), 0, 1);
-      this.playerRoot.position.z = THREE.MathUtils.lerp(mouthTarget.z + 0.35, mouthTarget.z - 0.05, overallProgress);
-      this.playerRoot.position.y = THREE.MathUtils.lerp(mouthTarget.y - 0.45, mouthTarget.y - 0.15, overallProgress);
+      this.playerRoot.position.z = THREE.MathUtils.lerp(mouthTarget.z + 0.36, mouthTarget.z - 0.08, overallProgress);
+      this.playerRoot.position.y = THREE.MathUtils.lerp(mouthTarget.y - 0.38, mouthTarget.y - 0.14, overallProgress);
 
       if (this.finishTimer >= biteDuration * totalBites) {
         this.finishPhase = 'chew';
         this.finishTimer = 0;
       }
     } else if (this.finishPhase === 'chew') {
-      const t = clamp(this.finishTimer / 0.68, 0, 1);
-      // Realistic rhythmic chewing (up-down + slight side-to-side)
+      const t = clamp(this.finishTimer / 0.72, 0, 1);
+      // Realistic rhythmic chewing (up-down + side-to-side + puffing rosy cheeks)
       if (jawGroup) {
-        jawGroup.rotation.x = 0.06 + Math.abs(Math.sin(this.finishTimer * 18)) * 0.24;
+        jawGroup.rotation.x = 0.06 + Math.abs(Math.sin(this.finishTimer * 18)) * 0.25;
         jawGroup.rotation.y = Math.sin(this.finishTimer * 9) * 0.09;
       }
-      const puff = 1 + Math.abs(Math.sin(this.finishTimer * 18)) * 0.25;
-      if (leftCheek) leftCheek.scale.set(1.2 * puff, 0.8 * puff, 0.65);
-      if (rightCheek) rightCheek.scale.set(1.2 * puff, 0.8 * puff, 0.65);
+      const puff = 1 + Math.abs(Math.sin(this.finishTimer * 18)) * 0.28;
+      if (leftCheek) leftCheek.scale.set(1.22 * puff, 0.82 * puff, 0.62);
+      if (rightCheek) rightCheek.scale.set(1.22 * puff, 0.82 * puff, 0.62);
       if (leftUpperLid) leftUpperLid.rotation.x = -Math.PI * 0.22;
       if (rightUpperLid) rightUpperLid.rotation.x = -Math.PI * 0.22;
+      if (leftLowerLid) leftLowerLid.rotation.x = Math.PI * 0.24;
+      if (rightLowerLid) rightLowerLid.rotation.x = Math.PI * 0.24;
 
       if (t >= 1) {
         if (jawGroup) jawGroup.rotation.y = 0;
+        if (leftCheek) leftCheek.scale.set(1.22, 0.82, 0.52);
+        if (rightCheek) rightCheek.scale.set(1.22, 0.82, 0.52);
         this.finishPhase = 'react';
         this.finishTimer = 0;
         this.sound.playReaction(this.pendingReaction);
@@ -2446,69 +2865,9 @@ export class SandwichEngine {
         }
       }
     } else if (this.finishPhase === 'react') {
-      if (this.pendingReaction === 'spicy') {
-        if (this.customerHeadMat) this.customerHeadMat.color.setHex(0xef4444);
-        if (leftEye) leftEye.scale.setScalar(1.42);
-        if (rightEye) rightEye.scale.setScalar(1.42);
-        if (leftUpperLid) leftUpperLid.rotation.x = -Math.PI * 0.58;
-        if (rightUpperLid) rightUpperLid.rotation.x = -Math.PI * 0.58;
-        if (leftBrow) {
-          leftBrow.position.y = 0.44;
-          leftBrow.rotation.z = Math.PI / 2 - 0.35;
-        }
-        if (rightBrow) {
-          rightBrow.position.y = 0.44;
-          rightBrow.rotation.z = Math.PI / 2 + 0.35;
-        }
-        if (jawGroup) jawGroup.rotation.x = 0.68;
-        if (tongue) tongue.position.z = 0.52;
-        if (head) head.rotation.y = Math.sin(this.finishTimer * 24) * 0.28;
-        if (leftArm) leftArm.rotation.z = -1.6 + Math.sin(this.finishTimer * 22) * 0.6;
-        if (thumbsArm) thumbsArm.rotation.z = 1.6 + Math.cos(this.finishTimer * 22) * 0.6;
-        if (Math.random() < 0.42) {
-          this.spawnBurst(mouthTarget, Math.random() < 0.5 ? 0xef4444 : 0xf97316, 3, 2.6);
-        }
-      } else if (this.pendingReaction === 'rotten') {
-        if (this.customerHeadMat) this.customerHeadMat.color.setHex(0x84cc16);
-        if (leftUpperLid) leftUpperLid.rotation.x = -Math.PI * 0.16;
-        if (rightUpperLid) rightUpperLid.rotation.x = -Math.PI * 0.16;
-        if (leftBrow) leftBrow.rotation.z = Math.PI / 2 - 0.35;
-        if (rightBrow) rightBrow.rotation.z = Math.PI / 2 + 0.35;
-        if (jawGroup) jawGroup.rotation.x = 0.32 + Math.sin(this.finishTimer * 10) * 0.08;
-        if (tongue) tongue.position.z = 0.48;
-        if (head) head.rotation.z = Math.sin(this.finishTimer * 9) * 0.24;
-        if (leftArm) leftArm.rotation.z = 0.8;
-        if (thumbsArm) thumbsArm.rotation.z = 0.9 + Math.sin(this.finishTimer * 14) * 0.3;
-        if (Math.random() < 0.25) {
-          this.spawnBurst(mouthTarget, 0x65a30d, 2, 1.8);
-        }
-      } else if (this.pendingReaction === 'small') {
-        if (leftUpperLid) leftUpperLid.rotation.x = -Math.PI * 0.24;
-        if (rightUpperLid) rightUpperLid.rotation.x = -Math.PI * 0.24;
-        if (leftBrow) leftBrow.rotation.z = Math.PI / 2 + 0.3;
-        if (rightBrow) rightBrow.rotation.z = Math.PI / 2 - 0.3;
-        if (jawGroup) jawGroup.rotation.x = 0.1;
-        if (head) head.rotation.x = 0.28;
-        if (leftArm) leftArm.rotation.x = 0.2;
-        if (thumbsArm) thumbsArm.rotation.x = 0.2;
-      } else {
-        // Perfect, Craving-Matched, or Huge delighted celebration!
-        const isBigCheer =
-          this.pendingReaction === 'huge' || this.pendingReaction === 'craving';
-        if (this.customerGroup) {
-          this.customerGroup.position.y =
-            Math.abs(Math.sin(this.finishTimer * 8)) * (isBigCheer ? 0.34 : 0.22);
-        }
-        if (leftUpperLid) leftUpperLid.rotation.x = -Math.PI * 0.42;
-        if (rightUpperLid) rightUpperLid.rotation.x = -Math.PI * 0.42;
-        if (leftBrow) leftBrow.position.y = 0.42;
-        if (rightBrow) rightBrow.position.y = 0.42;
-        if (jawGroup) jawGroup.rotation.x = isBigCheer ? 0.44 : 0.32;
-        if (thumbsArm) thumbsArm.rotation.z = 2.45;
-        if (leftArm && isBigCheer) leftArm.rotation.z = -2.45;
-      }
+      this.animateCustomerReaction(dt, this.finishTimer);
 
-      if (this.finishTimer >= 1.5) {
+      if (this.finishTimer >= 1.55) {
         this.finishingActive = false;
         this.finalizeLevelVictory();
       }
@@ -2616,6 +2975,20 @@ export class SandwichEngine {
       const s = 1 - p.life / p.maxLife;
       p.mesh.scale.setScalar(Math.max(0.05, s));
     }
+
+    for (let i = this.pickupRings.length - 1; i >= 0; i--) {
+      const r = this.pickupRings[i];
+      r.life += dt;
+      if (r.life >= r.maxLife) {
+        this.scene.remove(r.mesh);
+        (r.mesh.material as THREE.Material).dispose();
+        this.pickupRings.splice(i, 1);
+        continue;
+      }
+      const p = r.life / r.maxLife;
+      r.mesh.scale.setScalar(THREE.MathUtils.lerp(0.55, r.maxScale, p));
+      (r.mesh.material as THREE.MeshBasicMaterial).opacity = 0.78 * (1 - p);
+    }
   }
 
   private emitHud(): void {
@@ -2624,6 +2997,7 @@ export class SandwichEngine {
     this.onHudUpdate({
       status: this.status,
       mode: this.mode,
+      graphicsQuality: this.graphicsQuality,
       level: this.level,
       levelTitle: this.levelConfig.title,
       customerName: this.levelConfig.customer.name,
@@ -2659,6 +3033,7 @@ export class SandwichEngine {
     this.clearCourse();
     this.particleBoxGeo.dispose();
     this.particleSphereGeo.dispose();
+    this.pickupRingGeo.dispose();
     this.particleMats.forEach((m) => m.dispose());
     this.particleMats.clear();
     this.palette.dispose();

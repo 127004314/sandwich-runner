@@ -1,4 +1,4 @@
-import { SaveData } from './types';
+import { GraphicsQuality, SaveData } from './types';
 
 const SAVE_KEY = 'sandwich_dash_3d_save_v1';
 
@@ -8,9 +8,15 @@ const DEFAULT_SAVE: SaveData = {
   totalCoins: 0,
   soundEnabled: true,
   preferredMode: 'auto',
+  graphicsQuality: 'high',
   completedLevels: {},
   missionHistory: [],
 };
+
+function parseQuality(val: unknown): GraphicsQuality {
+  if (val === 'low' || val === 'medium' || val === 'high') return val;
+  return 'high';
+}
 
 export function loadSaveData(): SaveData {
   try {
@@ -29,6 +35,7 @@ export function loadSaveData(): SaveData {
       totalCoins: Math.max(0, Number(parsed.totalCoins) || 0),
       soundEnabled: parsed.soundEnabled !== false,
       preferredMode: parsed.preferredMode === 'manual' ? 'manual' : 'auto',
+      graphicsQuality: parseQuality(parsed.graphicsQuality),
       completedLevels:
         parsed.completedLevels && typeof parsed.completedLevels === 'object'
           ? parsed.completedLevels

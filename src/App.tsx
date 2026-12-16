@@ -15,6 +15,7 @@ import {
   RotateCcw,
   ShieldCheck,
   Skull,
+  SlidersHorizontal,
   Sparkles,
   Star,
   Target,
@@ -30,6 +31,7 @@ import { loadSaveData } from './game/save';
 import {
   CustomerReactionType,
   GameMode,
+  GraphicsQuality,
   HudSnapshot,
   INGREDIENT_CATALOG,
   IngredientType,
@@ -88,6 +90,7 @@ const INITIAL_CFG = getLevelConfig(1);
 const INITIAL_HUD: HudSnapshot = {
   status: 'menu',
   mode: 'auto',
+  graphicsQuality: 'high',
   level: 1,
   levelTitle: INITIAL_CFG.title,
   customerName: INITIAL_CFG.customer.name,
@@ -175,9 +178,13 @@ export default function App() {
   const [selectedLevel, setSelectedLevel] = useState<number>(() => loadSaveData().unlockedLevel);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() => loadSaveData().soundEnabled);
   const [mode, setMode] = useState<GameMode>(() => loadSaveData().preferredMode);
+  const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>(
+    () => loadSaveData().graphicsQuality ?? 'high',
+  );
   const [hud, setHud] = useState<HudSnapshot>(() => ({
     ...INITIAL_HUD,
     mode: loadSaveData().preferredMode,
+    graphicsQuality: loadSaveData().graphicsQuality ?? 'high',
   }));
   const [showLevelSelect, setShowLevelSelect] = useState(false);
   const [modalTab, setModalTab] = useState<'levels' | 'history'>('levels');
@@ -192,6 +199,7 @@ export default function App() {
     const engine = new SandwichEngine(el, (nextHud) => {
       setHud(nextHud);
       setMode(nextHud.mode);
+      setGraphicsQuality(nextHud.graphicsQuality);
       if (
         nextHud.status === 'victory' ||
         nextHud.status === 'gameover' ||
@@ -220,6 +228,12 @@ export default function App() {
     setMode(nextMode);
     engineRef.current?.playClickSound();
     engineRef.current?.setMode(nextMode);
+  };
+
+  const handleSetGraphicsQuality = (nextQuality: GraphicsQuality) => {
+    setGraphicsQuality(nextQuality);
+    engineRef.current?.playClickSound();
+    engineRef.current?.setGraphicsQuality(nextQuality);
   };
 
   const handlePlayLevel = (lvl: number) => {
@@ -309,23 +323,47 @@ export default function App() {
               </div>
             </div>
 
-            <button
-              onClick={toggleSound}
-              aria-label={soundEnabled ? 'Mute sound' : 'Unmute sound'}
-              className="flex items-center gap-1.5 rounded-xl border-2 border-slate-200 bg-white px-3 py-1.5 text-sm font-bold text-slate-800 shadow-md transition hover:bg-slate-50 active:scale-95"
-            >
-              {soundEnabled ? (
-                <>
-                  <Volume2 className="h-4 w-4 text-emerald-600" />
-                  <span className="hidden sm:inline">Sound On</span>
-                </>
-              ) : (
-                <>
-                  <VolumeX className="h-4 w-4 text-rose-500" />
-                  <span className="hidden sm:inline">Sound Off</span>
-                </>
-              )}
-            </button>
+            <div className="flex items-center gap-2">
+              <div
+                className="flex items-center gap-0.5 rounded-xl border-2 border-slate-200 bg-white p-0.5 shadow-md"
+                role="group"
+                aria-label="Graphics quality"
+              >
+                <SlidersHorizontal className="mx-1.5 h-3.5 w-3.5 text-slate-500" />
+                {(['low', 'medium', 'high'] as GraphicsQuality[]).map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    onClick={() => handleSetGraphicsQuality(q)}
+                    className={`rounded-lg px-2 py-1 text-[11px] font-extrabold uppercase transition ${
+                      graphicsQuality === q
+                        ? 'bg-slate-900 text-white shadow-sm'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {q === 'medium' ? 'Med' : q}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                onClick={toggleSound}
+                aria-label={soundEnabled ? 'Mute sound' : 'Unmute sound'}
+                className="flex items-center gap-1.5 rounded-xl border-2 border-slate-200 bg-white px-3 py-1.5 text-sm font-bold text-slate-800 shadow-md transition hover:bg-slate-50 active:scale-95"
+              >
+                {soundEnabled ? (
+                  <>
+                    <Volume2 className="h-4 w-4 text-emerald-600" />
+                    <span className="hidden sm:inline">Sound On</span>
+                  </>
+                ) : (
+                  <>
+                    <VolumeX className="h-4 w-4 text-rose-500" />
+                    <span className="hidden sm:inline">Sound Off</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
 
           {/* Center Title framing the live 3D rotating sandwich */}
@@ -826,6 +864,30 @@ export default function App() {
                 <RotateCcw className="h-4 w-4" />
                 RESTART LEVEL
               </button>
+
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+                <span className="flex items-center gap-1.5 text-xs font-extrabold text-slate-700">
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-slate-500" />
+                  Graphics
+                </span>
+                <div className="flex items-center gap-1">
+                  {(['low', 'medium', 'high'] as GraphicsQuality[]).map((q) => (
+                    <button
+                      key={q}
+                      type="button"
+                      onClick={() => handleSetGraphicsQuality(q)}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-extrabold uppercase transition ${
+                        graphicsQuality === q
+                          ? 'bg-slate-900 text-white'
+                          : 'bg-white text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      {q === 'medium' ? 'Med' : q}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <button
                 onClick={() => engineRef.current?.returnToMenu()}
                 className="font-display flex items-center justify-center gap-2 rounded-xl border-2 border-slate-200 bg-slate-100 py-2.5 text-base font-extrabold text-slate-700 hover:bg-slate-200"
@@ -838,16 +900,16 @@ export default function App() {
         </div>
       )}
 
-      {/* LEVEL COMPLETION SCREEN */}
+      {/* LEVEL COMPLETION SCREEN (Docked below Giant Hungry Man so his live reaction shines above!) */}
       {hud.status === 'victory' && hud.completion && (
-        <div className="absolute inset-0 flex items-center justify-center bg-slate-950/55 p-4">
-          <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl border-2 border-white bg-white p-5 text-center shadow-2xl sm:p-6">
-            {/* Customer Reaction Banner */}
-            {(() => {
-              const badge = reactionBadgeStyle(hud.completion.reactionType);
-              return (
+        <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-between bg-gradient-to-t from-slate-950/75 via-slate-950/15 to-transparent p-3 sm:p-5">
+          {/* Top Customer Live Reaction Bubble */}
+          {(() => {
+            const badge = reactionBadgeStyle(hud.completion.reactionType);
+            return (
+              <div className="mt-1 flex flex-col items-center gap-1 text-center">
                 <div
-                  className={`mx-auto inline-flex items-center gap-1.5 rounded-lg border px-3 py-1 text-xs font-extrabold uppercase tracking-wider ${badge.bg} ${badge.text} ${badge.border}`}
+                  className={`inline-flex items-center gap-1.5 rounded-xl border-2 px-3.5 py-1.5 text-xs font-extrabold uppercase tracking-wider shadow-lg sm:text-sm ${badge.bg} ${badge.text} ${badge.border}`}
                 >
                   {hud.completion.reactionType === 'spicy' ? (
                     <Flame className="h-4 w-4" />
@@ -858,46 +920,90 @@ export default function App() {
                   )}
                   {hud.completion.customerName}: {hud.completion.reactionTitle}
                 </div>
-              );
-            })()}
+                <p className="rounded-lg bg-slate-950/75 px-3 py-1 text-xs font-bold italic text-white shadow sm:text-sm">
+                  {hud.completion.reactionQuote}
+                </p>
+              </div>
+            );
+          })()}
 
-            <h2 className="font-display mt-2 text-3xl font-extrabold text-slate-900">
-              LEVEL {hud.level} COMPLETE!
-            </h2>
-            <p className="mt-1 text-sm font-semibold italic text-slate-600">
-              {hud.completion.reactionQuote}
-            </p>
-
-            {/* 3-Star Evaluation */}
-            <div className="my-3 flex items-center justify-center gap-3">
-              {[1, 2, 3].map((s) => (
-                <div
-                  key={s}
-                  className={`flex h-11 w-11 items-center justify-center rounded-xl border-2 transition-transform duration-300 ${
-                    s <= hud.completion!.stars
-                      ? 'scale-105 border-amber-300 bg-amber-50 shadow-md'
-                      : 'border-slate-200 bg-slate-100'
-                  }`}
-                >
-                  <Star
-                    className={`h-6 w-6 ${
-                      s <= hud.completion!.stars
-                        ? 'fill-amber-400 text-amber-500'
-                        : 'text-slate-300'
-                    }`}
-                  />
+          {/* Bottom Summary & Action Card */}
+          <div className="pointer-events-auto max-h-[56vh] w-full max-w-lg overflow-y-auto rounded-2xl border-2 border-white bg-white/95 p-4 text-center shadow-2xl sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-left">
+                <h2 className="font-display text-2xl font-extrabold text-slate-900 sm:text-3xl">
+                  LEVEL {hud.level} COMPLETE!
+                </h2>
+                <div className="flex items-center gap-1 text-xs font-bold text-slate-500">
+                  <span>{hud.completion.mode === 'auto' ? 'Auto AI' : 'Manual'}</span>
+                  <span>·</span>
+                  <Clock className="h-3 w-3 text-slate-400" />
+                  <span>{hud.completion.completionTimeSec}s</span>
                 </div>
-              ))}
+              </div>
+
+              {/* Animated 3-Star Evaluation */}
+              <div className="flex items-center gap-1.5">
+                {[1, 2, 3].map((s) => {
+                  const earned = s <= hud.completion!.stars;
+                  return (
+                    <div
+                      key={s}
+                      style={earned ? { animationDelay: `${(s - 1) * 140}ms` } : undefined}
+                      className={`flex h-10 w-10 items-center justify-center rounded-xl border-2 ${
+                        earned
+                          ? 'animate-star-pop border-amber-300 bg-amber-50 shadow-md'
+                          : 'border-slate-200 bg-slate-100'
+                      }`}
+                    >
+                      <Star
+                        className={`h-5 w-5 ${
+                          earned ? 'fill-amber-400 text-amber-500' : 'text-slate-300'
+                        }`}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Key Stats Strip */}
+            <div className="mt-3 grid grid-cols-4 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 text-left">
+              <div>
+                <div className="text-[10px] font-bold uppercase text-slate-400">Score</div>
+                <div className="font-mono-num text-base font-extrabold text-slate-900">
+                  {hud.completion.score.toLocaleString()}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] font-bold uppercase text-slate-400">Coins</div>
+                <div className="font-mono-num flex items-center gap-1 text-base font-extrabold text-amber-600">
+                  <Coins className="h-3.5 w-3.5" />+{hud.completion.coinsRewarded}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] font-bold uppercase text-slate-400">Quality</div>
+                <div className="font-mono-num text-base font-extrabold text-emerald-600">
+                  {hud.completion.qualityPercent}%
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] font-bold uppercase text-slate-400">Dodged</div>
+                <div className="font-mono-num flex items-center gap-1 text-sm font-extrabold text-slate-800">
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                  {hud.completion.obstaclesAvoided}/{hud.completion.totalObstacles}
+                </div>
+              </div>
             </div>
 
             {/* Mission Results Summary */}
-            <div className="mb-3 rounded-xl border border-slate-200 bg-slate-50 p-3 text-left">
-              <div className="mb-1.5 flex items-center justify-between">
-                <span className="text-xs font-extrabold uppercase tracking-wide text-slate-500">
-                  Mission Requirements ({hud.completion.mode === 'auto' ? 'Auto AI' : 'Manual'})
+            <div className="mt-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-left">
+              <div className="mb-1 flex items-center justify-between">
+                <span className="text-[11px] font-extrabold uppercase tracking-wide text-slate-500">
+                  Mission Goals ({hud.completion.goodCount}G · {hud.completion.specialCount}S · {hud.completion.badCount}B)
                 </span>
                 <span
-                  className={`inline-flex items-center gap-1 text-xs font-extrabold ${
+                  className={`inline-flex items-center gap-1 text-[11px] font-extrabold ${
                     hud.completion.mission.missionComplete
                       ? 'text-emerald-600'
                       : 'text-amber-600'
@@ -905,28 +1011,26 @@ export default function App() {
                 >
                   {hud.completion.mission.missionComplete ? (
                     <>
-                      <CheckCircle2 className="h-3.5 w-3.5" /> Mission Accomplished
+                      <CheckCircle2 className="h-3.5 w-3.5" /> Accomplished
                     </>
                   ) : (
                     <>
-                      <XCircle className="h-3.5 w-3.5" /> Partial Mission
+                      <XCircle className="h-3.5 w-3.5" /> Partial
                     </>
                   )}
                 </span>
               </div>
-              <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+              <div className="flex flex-wrap gap-x-4 gap-y-1">
                 {hud.completion.mission.targets.map((t) => (
                   <div
                     key={t.type}
-                    className="flex items-center justify-between text-xs font-bold text-slate-700"
+                    className="flex items-center gap-1.5 text-xs font-bold text-slate-700"
                   >
-                    <span className="inline-flex items-center gap-1.5">
-                      <span
-                        className="inline-block h-2.5 w-2.5 rounded-sm"
-                        style={{ backgroundColor: t.color }}
-                      />
-                      {t.name}
-                    </span>
+                    <span
+                      className="inline-block h-2 w-2 rounded-sm"
+                      style={{ backgroundColor: t.color }}
+                    />
+                    <span>{shortIngredientName(t.type)}:</span>
                     <span
                       className={`font-mono-num font-extrabold ${
                         t.completed ? 'text-emerald-600' : 'text-amber-600'
@@ -939,60 +1043,13 @@ export default function App() {
               </div>
             </div>
 
-            {/* Detailed Breakdown */}
-            <div className="grid grid-cols-2 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 text-left sm:grid-cols-3">
-              <div>
-                <div className="text-[11px] font-bold uppercase text-slate-400">Final Score</div>
-                <div className="font-mono-num text-lg font-extrabold text-slate-900">
-                  {hud.completion.score.toLocaleString()}
-                </div>
-              </div>
-              <div>
-                <div className="text-[11px] font-bold uppercase text-slate-400">Quality</div>
-                <div className="font-mono-num text-lg font-extrabold text-emerald-600">
-                  {hud.completion.qualityPercent}%
-                </div>
-              </div>
-              <div>
-                <div className="text-[11px] font-bold uppercase text-slate-400">Time</div>
-                <div className="font-mono-num flex items-center gap-1 text-lg font-extrabold text-slate-800">
-                  <Clock className="h-3.5 w-3.5 text-slate-400" />
-                  {hud.completion.completionTimeSec}s
-                </div>
-              </div>
-              <div>
-                <div className="text-[11px] font-bold uppercase text-slate-400">
-                  Ingredients
-                </div>
-                <div className="font-mono-num text-xs font-extrabold text-slate-800">
-                  {hud.completion.goodCount}G · {hud.completion.specialCount}S ·{' '}
-                  {hud.completion.badCount}B
-                </div>
-              </div>
-              <div>
-                <div className="text-[11px] font-bold uppercase text-slate-400">
-                  Obstacles Avoided
-                </div>
-                <div className="font-mono-num flex items-center gap-1 text-xs font-extrabold text-slate-800">
-                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
-                  {hud.completion.obstaclesAvoided}/{hud.completion.totalObstacles}
-                </div>
-              </div>
-              <div>
-                <div className="text-[11px] font-bold uppercase text-slate-400">Coins Earned</div>
-                <div className="font-mono-num flex items-center gap-1 text-base font-extrabold text-amber-600">
-                  <Coins className="h-4 w-4" />+{hud.completion.coinsRewarded}
-                </div>
-              </div>
-            </div>
-
-            {/* Optional Rewarded Ad Integration Slot (no fake ads) */}
-            <div className="mt-3 flex flex-col items-center gap-1">
+            {/* Optional Rewarded Ad Integration Slot */}
+            <div className="mt-2.5 flex flex-col items-center gap-1">
               <button
                 type="button"
                 disabled={rewardedClaimed}
                 onClick={handleDoubleCoinsReward}
-                className={`w-full rounded-xl border-2 px-3 py-2 text-xs font-extrabold transition ${
+                className={`w-full rounded-xl border-2 px-3 py-1.5 text-xs font-extrabold transition ${
                   rewardedClaimed
                     ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
                     : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
@@ -1008,11 +1065,11 @@ export default function App() {
             </div>
 
             {/* Action Buttons */}
-            <div className="mt-3 flex flex-col gap-2">
+            <div className="mt-2.5 flex flex-col gap-2">
               <button
                 disabled={advancingInterstitial}
                 onClick={() => handleNextLevel(hud.level + 1)}
-                className="font-display flex items-center justify-center gap-2 rounded-xl border-b-4 border-emerald-700 bg-emerald-500 py-3 text-xl font-extrabold text-white hover:bg-emerald-400 disabled:opacity-60"
+                className="font-display flex items-center justify-center gap-2 rounded-xl border-b-4 border-emerald-700 bg-emerald-500 py-2.5 text-xl font-extrabold text-white hover:bg-emerald-400 disabled:opacity-60"
               >
                 <Play className="h-5 w-5 fill-current" />
                 NEXT LEVEL ({hud.level + 1})
@@ -1025,14 +1082,14 @@ export default function App() {
                     setRewardedNotice(null);
                     engineRef.current?.restartLevel();
                   }}
-                  className="font-display flex flex-1 items-center justify-center gap-1.5 rounded-xl border-2 border-amber-300 bg-amber-50 py-2.5 text-sm font-extrabold text-amber-900 hover:bg-amber-100"
+                  className="font-display flex flex-1 items-center justify-center gap-1.5 rounded-xl border-2 border-amber-300 bg-amber-50 py-2 text-sm font-extrabold text-amber-900 hover:bg-amber-100"
                 >
                   <RotateCcw className="h-4 w-4" />
                   REPLAY
                 </button>
                 <button
                   onClick={() => engineRef.current?.returnToMenu()}
-                  className="font-display flex flex-1 items-center justify-center gap-1.5 rounded-xl border-2 border-slate-200 bg-slate-100 py-2.5 text-sm font-extrabold text-slate-700 hover:bg-slate-200"
+                  className="font-display flex flex-1 items-center justify-center gap-1.5 rounded-xl border-2 border-slate-200 bg-slate-100 py-2 text-sm font-extrabold text-slate-700 hover:bg-slate-200"
                 >
                   <Home className="h-4 w-4" />
                   MAIN MENU

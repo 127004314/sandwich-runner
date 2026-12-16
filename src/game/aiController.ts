@@ -272,6 +272,7 @@ export function computeAiDecision(input: AiPlannerInput): AiDecision {
           o.type !== 'wall' &&
           o.type !== 'crusher'
         ) {
+          // Low obstacles (blade, knife, barrier, rotten, spinner, fire) can be cleared by jumping
           laneJumpRequired[laneIdx] = true;
         }
       }

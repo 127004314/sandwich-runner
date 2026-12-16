@@ -211,8 +211,8 @@ function generateLevelConfig(levelNum: number): LevelConfig {
   const badPool: BadIngredientType[] = [...ALL_BAD];
 
   const obstaclePool: ObstacleType[] = isBand21to30
-    ? ['barrier', 'blade', 'knife', 'spinner', 'rotten', 'wall']
-    : ['blade', 'knife', 'crusher', 'wall', 'spinner', 'barrier', 'rotten'];
+    ? ['barrier', 'blade', 'knife', 'spinner', 'rotten', 'wall', 'fire']
+    : ['blade', 'knife', 'crusher', 'wall', 'spinner', 'barrier', 'rotten', 'fire'];
 
   const obstacleRate = Number(
     Math.min(0.48, 0.34 + Math.min(levelNum - 20, 40) * 0.0035).toFixed(2),
